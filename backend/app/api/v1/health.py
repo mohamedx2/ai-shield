@@ -18,7 +18,7 @@ import time
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.config import Settings, get_settings
 from app.database import check_connection
@@ -42,7 +42,9 @@ def _uptime() -> float:
     responses={503: {"description": "A required dependency is down"}},
 )
 async def health(
-    response: Response, settings: Annotated[Settings, Depends(get_settings)]
+    request: Request,
+    response: Response,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> HealthResponse:
     """Report process health plus each dependency's status.
 
@@ -81,17 +83,23 @@ async def health(
             ComponentHealth(name="loki", status="disabled", detail="LOKI_ENABLED=false")
         )
 
-    if settings.detector_enabled:
+    detector = getattr(request.app.state, "detector", None)
+    if not settings.detector_enabled:
+        components.append(
+            ComponentHealth(name="detector", status="disabled", detail="DETECTOR_ENABLED=false")
+        )
+    elif detector is not None and detector.is_ready:
+        components.append(
+            ComponentHealth(name="detector", status="ok", detail=f"model {detector.model_version}")
+        )
+    else:
+        # Enabled but not loaded: a "down" component, which degrades /health.
         components.append(
             ComponentHealth(
                 name="detector",
-                status="disabled",
-                detail="enabled but the model runner is added in Phase 8",
+                status="down",
+                detail=detector.reason if detector is not None else "detector not initialised",
             )
-        )
-    else:
-        components.append(
-            ComponentHealth(name="detector", status="disabled", detail="DETECTOR_ENABLED=false")
         )
 
     overall = "ok" if db_ok else "down"

@@ -29,8 +29,9 @@ from starlette.status import HTTP_422_UNPROCESSABLE_CONTENT
 from app.api.v1 import api_router, health, metrics
 from app.config import Settings, get_settings
 from app.database import dispose_engine
+from app.detection import DetectorService
 from app.logging_config import configure_logging, get_logger
-from app.services.metrics import build_info
+from app.services.metrics import active_model_info, build_info
 
 logger = get_logger(__name__)
 
@@ -81,6 +82,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "environment": settings.app_env,
             "log_format": settings.log_format,
             "log_level": settings.log_level,
+            # Exported so alert rules can distinguish "the detector is not
+            # deployed yet" from "the detector is deployed and stalled".
+            # Without this label, AiShieldDetectorStalled would fire forever
+            # against a legitimately zero ai_detector_last_success_unixtime.
+            "detector": str(settings.detector_enabled).lower(),
+            "loki": str(settings.loki_enabled).lower(),
+            "alerts": str(settings.alerts_enabled).lower(),
         }
     )
 
@@ -94,6 +102,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     else:
         logger.info("protection.monitor_only", mode=settings.protection_mode)
+
+    # Load the trained detector once, at startup. A missing or unreadable model
+    # is reported (and exposed on /api/v1/model and /health) rather than fatal:
+    # the API must still serve health, metrics and stats on a deployment whose
+    # model volume has not been provisioned yet.
+    app.state.detector = None
+    if settings.detector_enabled:
+        detector = DetectorService.from_settings(settings)
+        app.state.detector = detector
+        if detector.is_ready:
+            active_model_info.info(
+                {
+                    "version": str(detector.model_version),
+                    "threshold": str(detector.threshold),
+                    "error_scale": str(detector.error_scale),
+                    "classes": ",".join(detector.classes),
+                    "sequence_length": str(detector.sequence_length),
+                }
+            )
+            logger.info(
+                "detector.ready",
+                version=detector.model_version,
+                threshold=detector.threshold,
+                classes=detector.classes,
+            )
+        else:
+            logger.warning("detector.not_ready", reason=detector.reason)
 
     try:
         yield

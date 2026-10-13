@@ -6,7 +6,7 @@ registered here as they appear:
 
 * Phase 3  -> ``events``      (log parser + normalized event store)
 * Phase 8  -> ``detections``  (inference results)
-* Phase 8  -> ``model``       (active model info)
+* Phase 8  -> ``model``       (active model info)  -- routed below
 * Phase 9  -> ``attacks``     (classifier breakdowns)
 * Phase 13 -> ``protection``  (block / unblock, admin-only)
 
@@ -17,9 +17,10 @@ made-up data.
 
 from fastapi import APIRouter
 
-from app.api.v1 import stats
+from app.api.v1 import model, stats
 
 api_router = APIRouter()
 api_router.include_router(stats.router)
+api_router.include_router(model.router)
 
 __all__ = ["api_router"]

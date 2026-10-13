@@ -1,8 +1,10 @@
 """Detection subsystem.
 
-Populated in Phase 8 (inference service) and Phase 9 (Loki integration):
-log parsing, feature engineering, the rolling sequence buffer and the model
-runner. Kept as a package so the import surface is fixed in Phase 1.
+Phase 8 hosts the inference service: the model runner that turns a window of
+features into an anomaly score and attack class. Log parsing and the rolling
+sequence buffer (Phase 3-4, 9) feed it; the trained weights come from ``ml/``.
 """
 
-__all__: list[str] = []
+from app.detection.service import DetectorService, WindowDetection
+
+__all__ = ["DetectorService", "WindowDetection"]

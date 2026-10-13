@@ -53,7 +53,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
-    PYTHONPATH=/app
+    PYTHONPATH=/app:/app/ml
 
 # curl is needed by the Compose healthcheck; tini gives us correct signal
 # handling so SIGTERM actually reaches uvicorn and the lifespan shutdown runs.
@@ -77,6 +77,11 @@ WORKDIR /app
 COPY --chown=root:root backend/app/      ./app/
 COPY --chown=root:root backend/alembic/  ./alembic/
 COPY --chown=root:root backend/alembic.ini ./alembic.ini
+
+# The ML inference package (imported as `src`) loads and runs the checkpoints.
+# Only pure-Python source goes in; its heavy dependency (torch) is installed
+# solely when INSTALL_INFERENCE=true, so this stays off the non-inference image.
+COPY --chown=root:root ml/src/ ./ml/src/
 
 # Writable state the service owns: model cache and report output.
 RUN mkdir -p /app/ml/checkpoints /app/data \
