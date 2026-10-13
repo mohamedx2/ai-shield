@@ -45,5 +45,8 @@ python_version = "3.12"
 ignore_missing_imports = true
 warn_unused_configs = true
 disallow_untyped_defs = true
-# ml/src is populated in Phase 4+; until then only the backend is type-checked.
-files = ["backend/app"]
+# `ml/` is the source root for the `src` package the ML code imports.
+mypy_path = "ml"
+# The ML pipeline (ml/src) and its entrypoint scripts are type-checked too, so
+# a preprocessing/model change cannot slip through untyped.
+files = ["backend/app", "ml/src", "scripts"]

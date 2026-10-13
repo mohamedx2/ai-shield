@@ -1,0 +1,114 @@
+# ---------------------------------------------------------------------------
+# AI-SHIELD - deep learning experiment configuration
+#
+# One file drives dataset download, preparation, training and evaluation so a
+# result can be reproduced from a single pinned artifact. Values here are the
+# defaults; every script accepts --config to point at an override.
+#
+# CPU budget note: CIC-IDS2017 is ~2.8M flows. The row caps below deliberately
+# train on a reproducible subset so an experiment finishes on a laptop CPU.
+# Raising them improves the metrics and the training time together.
+# ---------------------------------------------------------------------------
+
+seed: 42
+
+dataset:
+  name: cicids2017
+  kaggle_slug: "chethuhn/network-intrusion-dataset"
+  raw_dir: data/raw/cicids2017
+  processed_dir: data/processed/cicids2017
+  label_column: Label
+  # Deterministic per-file row cap, sampled stratified by label so attack
+  # classes survive the cap. null = no cap (full 2.8M rows).
+  max_rows_per_file: 40000
+  # Optional explicit file allow-list; null = every *.csv found in raw_dir.
+  files: null
+
+features:
+  # standard | robust | minmax
+  scaler: standard
+  # Clip features to this quantile (fit on train only) before scaling. CIC-IDS
+  # has heavy-tailed duration/byte counters that otherwise dominate the loss.
+  clip_quantile: 0.999
+  # Sliding window over the time-ordered flow sequence.
+  sequence_length: 30
+  stride: 5
+
+split:
+  # Contiguous, per-file split. Contiguous (not random) so a window never mixes
+  # rows from two splits, and per-file so every day contributes to every split
+  # rather than one attack day landing entirely in test.
+  train: 0.70
+  val: 0.15
+  test: 0.15
+
+# Canonical attack taxonomy. Keys are the labels written to
+# detections.attack_type; values are the raw CIC-IDS2017 labels folded into
+# each. Raw labels are matched after normalisation (case, spacing, dashes).
+labels:
+  classes:
+    dos:
+      - "DoS Hulk"
+      - "DoS GoldenEye"
+      - "DoS slowloris"
+      - "DoS Slowhttptest"
+    ddos:
+      - "DDoS"
+    port_scan:
+      - "PortScan"
+    brute_force:
+      - "FTP-Patator"
+      - "SSH-Patator"
+    web_attack:
+      - "Web Attack - Brute Force"
+      - "Web Attack - XSS"
+      - "Web Attack - Sql Injection"
+    bot:
+      - "Bot"
+    infiltration:
+      - "Infiltration"
+    heartbleed:
+      - "Heartbleed"
+  # Raw label treated as normal. Everything not in `classes` and not here is
+  # reported as an unknown label and counted, never silently dropped.
+  normal:
+    - "BENIGN"
+
+model:
+  # Written to detections.model_version. Immutable once a checkpoint is
+  # referenced by a detection row; bump it for any retrain (§32).
+  version: lstm-cicids2017-v1
+  autoencoder:
+    hidden_size: 128
+    latent_size: 32
+    num_layers: 1
+    dropout: 0.1
+    learning_rate: 0.001
+    batch_size: 128
+    epochs: 30
+    patience: 6
+    grad_clip: 5.0
+  classifier:
+    hidden_size: 128
+    num_layers: 1
+    dropout: 0.2
+    learning_rate: 0.001
+    batch_size: 128
+    epochs: 30
+    patience: 6
+    grad_clip: 5.0
+    class_weight: true
+
+threshold:
+  # Candidate anomaly thresholds are read off the benign *validation* error
+  # distribution. The operating point is the one that maximises F1 on the
+  # validation split, not a hand-picked constant.
+  search_percentiles: [95.0, 97.0, 98.0, 99.0, 99.5, 99.9]
+  # Reconstruction error is mapped to [0, 1] by dividing by this quantile of
+  # the benign validation error, then clipping. The mapping is persisted so the
+  # backend can reproduce detections.anomaly_score exactly.
+  normalise_quantile: 99.9
+
+paths:
+  checkpoints: ml/checkpoints
+  reports: ml/reports
