@@ -1,0 +1,87 @@
+# ---------------------------------------------------------------------------
+# AI-SHIELD .gitignore
+# Secrets, datasets, model weights and local state must never be committed.
+# ---------------------------------------------------------------------------
+
+# --- Secrets -------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# --- Python --------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.python-version
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+uv.lock.bak
+
+# --- Jupyter -------------------------------------------------------------
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# --- Data (datasets are large; fetch with scripts/download_datasets.py) ---
+data/raw/*
+data/processed/*
+data/external/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/external/.gitkeep
+*.csv
+*.parquet
+*.npz
+*.gz
+*.zip
+*.tar
+
+# --- Model artifacts -----------------------------------------------------
+# Weights are reproducible from scripts/train.py + git commit.
+ml/checkpoints/*
+!ml/checkpoints/.gitkeep
+*.pt
+*.pth
+*.ckpt
+*.pkl
+*.joblib
+*.onnx
+
+# --- Reports / results ---------------------------------------------------
+ml/reports/
+results/
+*.log
+
+# --- Node / Next.js ------------------------------------------------------
+node_modules/
+.next/
+out/
+build/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+frontend/.env*.local
+frontend/.vercel/
+
+# --- Docker --------------------------------------------------------------
+docker-compose.override.local.yml
+
+# --- Editors / OS --------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

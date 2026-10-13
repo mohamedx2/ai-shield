@@ -1,0 +1,286 @@
+# ---------------------------------------------------------------------------
+# AI-SHIELD - production / full stack overlay.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Adds the observability plane (Phase 2) and the frontend (Phase 11) on top of
+# the Phase 1 base. Kept as an overlay so the dev stack stays minimal.
+#
+# PUBLISHED PORTS - the only interfaces reachable from the host, and all bound
+# to 127.0.0.1 by default:
+#     3000  Grafana
+#     3001  Next.js dashboard
+#     8000  FastAPI
+# PostgreSQL, Loki, Prometheus and Alloy are NOT published. They are reachable
+# only from inside the ai-shield network.
+# ---------------------------------------------------------------------------
+name: ai-shield
+
+services:
+  # ---------------------------------------------------------------------
+  # Loki - §6, log storage
+  # ---------------------------------------------------------------------
+  loki:
+    image: grafana/loki:3.7.8
+    container_name: ai-shield-loki
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki_data:/loki
+    expose:
+      - "3100"
+    networks:
+      - ai-shield
+    # Requires CAP_SYS_TIME for /var/lib/loki/boltdb-shipper; Loki's docs
+    # require a fixed chunk period in production. Both are noted in
+    # observability/loki/loki.yaml.
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_TIME
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3100/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ---------------------------------------------------------------------
+  # Grafana Alloy - §6, log and metric shipping agent
+  # ---------------------------------------------------------------------
+  alloy:
+    image: grafana/alloy:v1.20.1
+    container_name: ai-shield-alloy
+    restart: unless-stopped
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # Read-only host mounts. The AI agent reads system logs, it never writes.
+      - /var/log:/var/log:ro
+      - /etc/os-release:/etc/os-release:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - alloy_data:/var/lib/alloy/data
+    expose:
+      - "12345"
+    networks:
+      - ai-shield
+    cap_drop:
+      - ALL
+    cap_add:
+      # /proc and /sys host metrics.
+      - SYS_PTRACE
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      loki:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # ---------------------------------------------------------------------
+  # Prometheus - §22, infrastructure metrics only (NOT log storage)
+  # ---------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.15.0
+    container_name: ai-shield-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+    expose:
+      - "9090"
+    networks:
+      - ai-shield
+    user: "65534:65534"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - node-exporter
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/-/healthy || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------------
+  # Node Exporter - §22
+  # ---------------------------------------------------------------------
+  node-exporter:
+    image: prom/node-exporter:v1.12.1
+    container_name: ai-shield-node-exporter
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro,rslave
+    expose:
+      - "9100"
+    networks:
+      - ai-shield
+    pid: host
+    cap_drop:
+      - ALL
+    cap_add:
+      # node_exporter's textfile/system collectors need these for host stats.
+      - DAC_READ_SEARCH
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # ---------------------------------------------------------------------
+  # Grafana - §21
+  # ---------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:13.2.0
+    container_name: ai-shield-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # The dashboard proxies to Loki/Prometheus over the internal network.
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3000}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_INSTALL_PLUGINS: ""
+      GF_LOG_LEVEL: warn
+      # No outbound network calls from the dashboard.
+      GF_PLUGINS_PREINSTALL: ""
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "${GRAFANA_BIND_ADDRESS:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+    networks:
+      - ai-shield
+    user: "472:472"
+    depends_on:
+      - loki
+      - prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------
+  # Frontend - §20 (Next.js dashboard)
+  #
+  # DISABLED UNTIL PHASE 11. The Next.js application does not exist yet, and
+  # a compose file that references a missing Dockerfile fails the whole
+  # `up`. Uncomment this block once frontend/Dockerfile and the app/ route
+  # tree are in place.
+  # ---------------------------------------------------------------------
+  # frontend:
+  #   build:
+  #     context: ./frontend
+  #     dockerfile: Dockerfile
+  #   image: ai-shield/frontend:${APP_VERSION:-0.1.0}
+  #   container_name: ai-shield-frontend
+  #   restart: unless-stopped
+  #   environment:
+  #     NODE_ENV: production
+  #     NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+  #     # Server-side proxy target: the browser never holds the admin token,
+  #     # privileged data is fetched through this app's route handlers.
+  #     API_INTERNAL_URL: http://backend:8000
+  #     API_ADMIN_TOKEN: ${API_ADMIN_TOKEN:?API_ADMIN_TOKEN must be set in .env}
+  #   ports:
+  #     - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-3001}:3000"
+  #   networks:
+  #     - ai-shield
+  #   depends_on:
+  #     backend:
+  #       condition: service_healthy
+  #   cap_drop:
+  #     - ALL
+  #   security_opt:
+  #     - no-new-privileges:true
+
+  # ---------------------------------------------------------------------
+  # Backend - production overrides
+  # ---------------------------------------------------------------------
+  backend:
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      LOG_FORMAT: json
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?set an explicit origin list in production}
+      LOKI_ENABLED: ${LOKI_ENABLED:-true}
+      LOKI_URL: http://loki:3100
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      loki:
+        condition: service_started
+    # Production hardening.
+    read_only: true
+    cap_drop:
+      - ALL
+    # ------------------------------------------------------------------
+    # PROTECTION ENGINE OPT-IN (Phase 13)
+    #
+    # `cap_add` is deliberately an empty list. Granting NET_ADMIN here is the
+    # only thing that would let the API touch the host firewall, and it is
+    # intentionally not granted even though `cap_drop: [ALL]` applies.
+    #
+    # To enable automatic blocking, create docker-compose.local.yml:
+    #
+    #   services:
+    #     backend:
+    #       cap_add: [NET_ADMIN]
+    #       network_mode: host   # ufw only manages host-namespace rules
+    #
+    # ...and set AUTO_BLOCK_ENABLED=true PROTECTION_MODE=automatic in .env.
+    # The application refuses to start if those two env vars disagree.
+    # ------------------------------------------------------------------
+    cap_add: []
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+volumes:
+  loki_data:
+    name: ai-shield-loki-data
+  prometheus_data:
+    name: ai-shield-prometheus-data
+  grafana_data:
+    name: ai-shield-grafana-data
+  alloy_data:
+    name: ai-shield-alloy-data

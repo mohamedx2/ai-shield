@@ -1,0 +1,38 @@
+# ---------------------------------------------------------------------------
+# AI-Shield backend runtime dependencies (Phase 1).
+#
+# PyTorch is intentionally NOT here: in Phase 1 the API serves /health and
+# /metrics only. CPU-only torch is added in Phase 5 when the detector lands
+# (see requirements-inference.txt).
+#
+# Versions are pinned exactly for reproducibility. Refresh with:
+#   pip list --outdated -r requirements.txt
+# ---------------------------------------------------------------------------
+
+# --- Web framework ---
+fastapi==0.141.1
+uvicorn[standard]==0.54.0
+orjson==3.12.0
+python-multipart==0.0.32
+
+# --- Validation / settings ---
+pydantic==2.13.5
+pydantic-settings==2.15.0
+PyYAML==6.0.3
+python-dateutil==2.9.0.post0
+
+# --- Persistence ---
+SQLAlchemy[asyncio]==2.1.1
+asyncpg==0.31.0
+alembic==1.20.0
+greenlet==3.5.6
+# Sync driver, used only by Alembic offline (--sql) mode.
+psycopg[binary]==3.3.6
+
+# --- Observability ---
+structlog==26.1.0
+prometheus-client==0.26.0
+
+# --- Outbound HTTP (Loki, alert webhooks) ---
+httpx==0.28.1
+tenacity==9.1.4

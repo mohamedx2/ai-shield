@@ -1,0 +1,232 @@
+# ---------------------------------------------------------------------------
+# AI-SHIELD - development stack (PHASE 1)
+#
+# Phase 1 brings up PostgreSQL and the backend only. Loki, Alloy, Prometheus,
+# node-exporter, Grafana and the frontend are added in Phase 2 and Phase 11 by
+# docker-compose.prod.yml, so `make up-dev` stays fast and every service in
+# this file is one that has actually been tested.
+#
+#   cp .env.example .env && make up-dev
+# ---------------------------------------------------------------------------
+name: ai-shield
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-backend-env: &backend-env
+  APP_ENV: ${APP_ENV:-development}
+  APP_VERSION: ${APP_VERSION:-0.1.0}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-ai_shield}
+  POSTGRES_USER: ${POSTGRES_USER:-ai_shield}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+  DB_ECHO: ${DB_ECHO:-false}
+  API_ADMIN_TOKEN: ${API_ADMIN_TOKEN:?API_ADMIN_TOKEN must be set in .env}
+  API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-120}
+  TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+  METRICS_ENABLED: ${METRICS_ENABLED:-true}
+  # Phase 9+
+  LOKI_ENABLED: ${LOKI_ENABLED:-false}
+  LOKI_URL: ${LOKI_URL:-http://loki:3100}
+  # Phase 8+
+  DETECTOR_ENABLED: ${DETECTOR_ENABLED:-false}
+  SEQUENCE_LENGTH: ${SEQUENCE_LENGTH:-30}
+  SEQUENCE_STRIDE: ${SEQUENCE_STRIDE:-5}
+  DETECTION_WINDOW_SECONDS: ${DETECTION_WINDOW_SECONDS:-60}
+  # Phase 15 - default is monitor, and the app refuses to start if
+  # AUTO_BLOCK_ENABLED and PROTECTION_MODE disagree.
+  PROTECTION_MODE: ${PROTECTION_MODE:-monitor}
+  AUTO_BLOCK_ENABLED: ${AUTO_BLOCK_ENABLED:-false}
+  BLOCK_BACKEND: ${BLOCK_BACKEND:-ufw}
+  BLOCK_DURATION_SECONDS: ${BLOCK_DURATION_SECONDS:-900}
+  MIN_RISK_SCORE: ${MIN_RISK_SCORE:-0.90}
+  MAX_BLOCKS_PER_HOUR: ${MAX_BLOCKS_PER_HOUR:-10}
+  TRUSTED_NETWORKS: ${TRUSTED_NETWORKS:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+  TRUSTED_IPS: ${TRUSTED_IPS:-}
+  # Phase 12+
+  ALERTS_ENABLED: ${ALERTS_ENABLED:-false}
+  ALERT_MIN_SEVERITY: ${ALERT_MIN_SEVERITY:-HIGH}
+
+services:
+  # ---------------------------------------------------------------------
+  # migrate - one-shot Alembic job.
+  #
+  # The backend must never race the migration. The `migrate` service runs to
+  # completion before `backend` starts, so the schema is always at the version
+  # the code expects. This is the standard alternative to running migrations in
+  # an entrypoint, which deadlocks when two replicas start at once.
+  # ---------------------------------------------------------------------
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      # Pinned explicitly: the Dockerfile's last stage is `test`, so without
+      # this the migration job would install dev dependencies too.
+      target: runtime
+      args:
+        PYTHON_VERSION: "3.12"
+        INSTALL_INFERENCE: ${INSTALL_INFERENCE:-false}
+    image: ai-shield/backend:${APP_VERSION:-0.1.0}
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - .env
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ai-shield
+    restart: "no"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------
+  # PostgreSQL - section 18
+  # NOT published to the host. Only the backend can reach it, over the
+  # internal compose network.
+  # ---------------------------------------------------------------------
+  postgres:
+    image: postgres:17.11-alpine
+    container_name: ai-shield-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ai_shield}
+      POSTGRES_USER: ${POSTGRES_USER:-ai_shield}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      # scram-sha-256 instead of the historical md5 default.
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # No `ports:` mapping on purpose. Exposing 5432 is the single most common
+    # way a VPS gets brute-forced the week after deployment.
+    expose:
+      - "5432"
+    networks:
+      - ai-shield
+    healthcheck:
+      # -d/-U: the container has no locale-dependent defaults, so be explicit.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ai_shield} -d ${POSTGRES_DB:-ai_shield} -h 127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - log_min_duration_statement=500
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------
+  # Backend - FastAPI detection service
+  # ---------------------------------------------------------------------
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: runtime
+      args:
+        PYTHON_VERSION: "3.12"
+        # Phase 5 sets this to true; until then the image stays ~200MB.
+        INSTALL_INFERENCE: ${INSTALL_INFERENCE:-false}
+    image: ai-shield/backend:${APP_VERSION:-0.1.0}
+    container_name: ai-shield-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment: *backend-env
+    ports:
+      # Bound to loopback: the API is not internet-facing by default. Put a
+      # TLS-terminating reverse proxy in front and widen this deliberately.
+      - "${BACKEND_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Schema is migrated before the API accepts a single request.
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ml_checkpoints:/app/ml/checkpoints
+      - processed_data:/app/data
+    networks:
+      - ai-shield
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    # Phase 13 needs NET_ADMIN to talk to ufw. Not granted here: the container
+    # runs unprivileged and the protection engine stays in monitor mode.
+    # docker-compose.prod.yml documents the exact opt-in.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    logging: *default-logging
+    stop_grace_period: 20s
+
+  # ---------------------------------------------------------------------
+  # tests - integration suite against the real PostgreSQL.
+  #
+  # Behind the `test` profile so `docker compose up` never starts it, but
+  # `make test-integration` runs it on demand. Postgres publishes no host port,
+  # so this is the only way to exercise the real database from outside.
+  # ---------------------------------------------------------------------
+  tests:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: test
+      args:
+        PYTHON_VERSION: "3.12"
+    image: ai-shield/backend-test:${APP_VERSION:-0.1.0}
+    command: ["python", "-m", "pytest", "tests", "tests_shared", "-q"]
+    env_file:
+      - .env
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - ai-shield
+    profiles:
+      - test
+    restart: "no"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+networks:
+  ai-shield:
+    name: ai-shield
+    driver: bridge
+
+volumes:
+  postgres_data:
+    name: ai-shield-postgres-data
+  ml_checkpoints:
+    name: ai-shield-ml-checkpoints
+  processed_data:
+    name: ai-shield-processed-data

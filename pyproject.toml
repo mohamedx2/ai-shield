@@ -1,0 +1,49 @@
+[project]
+name = "ai-shield"
+version = "0.1.0"
+description = "AI-Shield - Deep Learning-based real-time VPS log anomaly and cyberattack detection"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["backend/tests", "tests"]
+pythonpath = ["backend", "ml"]
+asyncio_mode = "auto"
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: requires running infrastructure (Postgres, Loki, ...)",
+    "security: adversarial / hardening tests",
+    "slow: long-running tests",
+]
+filterwarnings = [
+    "error::DeprecationWarning:app.*",
+    # Starlette 1.7 prefers httpx2 for its TestClient. Pinned to httpx 0.28 in
+    # backend/requirements.txt for now; migrate when httpx2 is available.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["backend", "ml", "scripts", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "C4", "SIM", "RUF"]
+ignore = [
+    "S101",  # assert is fine in tests; validated by taint-check instead
+    "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["S", "E501"]
+"tests/*" = ["S", "E501"]
+"scripts/*" = ["S603", "S607"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+# ml/src is populated in Phase 4+; until then only the backend is type-checked.
+files = ["backend/app"]

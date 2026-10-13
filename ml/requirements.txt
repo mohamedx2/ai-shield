@@ -1,0 +1,28 @@
+# ---------------------------------------------------------------------------
+# ML / training / experimentation dependencies (PHASE 4+).
+#
+# Run inside the `ml` Docker profile, not in the API image:
+#   docker compose -f docker-compose.yml --profile ml run --rm ml
+# ---------------------------------------------------------------------------
+
+# --- Deep learning ---
+torch==2.14.0
+numpy==2.5.3
+pandas==3.0.6
+scikit-learn==1.9.1
+joblib==1.6.0
+
+# --- Analysis / plots ---
+matplotlib==3.11.2
+
+# --- Data IO ---
+pyarrow==25.0.1
+tqdm==4.70.1
+
+# --- Config / network ---
+PyYAML==6.0.3
+requests==2.34.2
+tenacity==9.1.4
+
+# --- Notebooks ---
+jupyter==1.1.1

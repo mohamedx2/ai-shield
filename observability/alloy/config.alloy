@@ -1,0 +1,188 @@
+// ---------------------------------------------------------------------------
+// Grafana Alloy - log and metric shipping for the VPS.
+//
+//   /var/log/*  ->  discovery.relabel  ->  loki.source.file  ->  loki.write
+//   /host/proc  ->  prometheus.scrape ->  prometheus.remote_write
+//
+// Two deliberate design choices:
+//
+// 1. The container mounts /var/log READ-ONLY. AI-Shield observes; it never
+//    writes to the log files it analyses.
+//
+// 2. Log lines are shipped RAW. Parsing, redaction and classification happen in
+//    the backend (Phase 3+), not here. Doing regex work in the shipper would
+//    destroy information the parser needs and would put a processing cost on
+//    the host's busiest process.
+// ---------------------------------------------------------------------------
+
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+// ===========================================================================
+// HOST METRICS -> Prometheus
+// ===========================================================================
+prometheus.scrape "node" {
+  targets       = prometheus.exporter.self.default_targets
+  forward_to    = [prometheus.relabel_node.receiver]
+  scrape_interval = "15s"
+}
+
+discovery.relabel "node" {
+  targets = prometheus.exporter.self.default_targets
+
+  relabel_rules = [
+    // The host is the unit of interest: one series set, labelled, not an
+    // ever-growing set of per-target series.
+    {
+      target_label = "instance",
+      replacement  = "vps",
+    },
+  ]
+}
+
+// Forward to the local Prometheus via the push API. The detector and Grafana
+// scrape the backend directly for application metrics; this path exists so
+// Alloy's own counters are visible too.
+prometheus.remote_write "prometheus" {
+  endpoint {
+    url = "http://prometheus:9090/api/v1/write"
+
+    // Basic auth is intentionally NOT configured here. In the production
+    // topology Prometheus listens only on the internal network; if you
+    // publish it, put a reverse proxy with auth in front of it and set
+    // `basic_auth { username = ..., password_file = ... }` instead.
+  }
+}
+
+prometheus.relabel "node" {
+  forward_to = []
+}
+
+// ===========================================================================
+// SYSTEM LOGS -> Loki
+// ===========================================================================
+
+// A shared tail target for the standard VPS log files. Missing files are
+// tolerated: not every host runs nginx, and a missing file must not take the
+// whole agent down.
+loki.source.file "system_logs" {
+  targets    = local.file._system_logs.targets
+  forward_to = [loki.write.default.receiver]
+  tail_from  = "end"
+  # A rotation replaces the inode; re-read within 5s of the file changing.
+  refresh_interval = "5s"
+}
+
+discovery.relabel "system_logs" {
+  targets = local.file._system_logs.targets
+
+  rule {
+    source_labels = ["__path__"]
+    regex         = "/var/log/(auth\\.log|syslog|daemon\\.log|kern\\.log|secure|messages|boot\\.log)"
+    action        = "keep"
+  }
+}
+
+local.file "system_logs" {
+  targets       = [
+    {"__path__" = "/var/log/auth.log"},
+    {"__path__" = "/var/log/syslog"},
+    {"__path__" = "/var/log/secure"},
+    {"__path__" = "/var/log/daemon.log"},
+    {"__path__" = "/var/log/kern.log"},
+    {"__path__" = "/var/log/messages"},
+    {"__path__" = "/var/log/boot.log"},
+  ]
+  is_globs = false
+}
+
+// --- Nginx ---------------------------------------------------------------
+loki.source.file "nginx" {
+  targets    = local.file._nginx.targets
+  forward_to = [loki.write.default.receiver]
+  tail_from  = "end"
+  refresh_interval = "5s"
+}
+
+discovery.relabel "nginx" {
+  targets = local.file._nginx.targets
+
+  rule {
+    source_labels = ["__path__"]
+    regex         = "/var/log/nginx/(access|error)\\.log"
+    action        = "keep"
+  }
+}
+
+local.file "nginx" {
+  targets = [
+    {"__path__" = "/var/log/nginx/access.log"},
+    {"__path__" = "/var/log/nginx/error.log"},
+  ]
+  is_globs = false
+}
+
+// --- Synthetic lab events (§26) -----------------------------------------
+// scripts/generate_lab_events.py writes here. Reading the lab stream is what
+// lets the full pipeline be demonstrated end to end without generating real
+// attack traffic.
+loki.source.file "lab" {
+  targets    = local.file._lab.targets
+  forward_to = [loki.write.default.receiver]
+  tail_from  = "end"
+  refresh_interval = "2s"
+}
+
+local.file "lab" {
+  targets       = [{"__path__" = "/var/log/ai-shield-lab/events.log"}]
+  is_globs      = false
+  file_matches  = {"__lab__" = "lab"}
+}
+
+discovery.relabel "lab" {
+  targets = local.file._lab.targets
+
+  rule {
+    source_labels = ["__lab__"]
+    regex         = "lab"
+    action        = "keep"
+  }
+}
+
+// ===========================================================================
+// DOCKER LOGS
+// ===========================================================================
+// Requires the Docker socket. This is a privilege escalation surface, so it
+// is OFF by default: comment in the block below only on a host where the
+// socket is protected, and prefer `docker logs` shipping from a log driver.
+//
+// discovery.docker "containers" {
+//   host       = "unix:///var/run/docker.sock"
+//   refresh_interval = "30s"
+// }
+//
+// discovery.relabel "docker_logs" {
+//   targets = discovery.docker.containers.targets
+//   rule {
+//     source_labels = ["__meta_docker_container_name"]
+//     regex         = "/(.*)"
+//     target_label  = "container"
+//   }
+// }
+//
+// loki.source.docker "containers" {
+//   targets    = discovery.relabel.docker_logs.output
+//   forward_to = [loki.write.default.receiver]
+//   refresh_interval = "5s"
+// }
+
+// ===========================================================================
+// WRITE -> Loki
+// ===========================================================================
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

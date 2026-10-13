@@ -1,0 +1,19 @@
+# ---------------------------------------------------------------------------
+# Inference dependencies, added in PHASE 5 (deep learning model).
+#
+# Kept in a separate file on purpose:
+#   * Phase 1-4 (repo, observability, parser, preprocessing) needs no torch,
+#     so the API image stays small and CI stays fast.
+#   * Phase 5+ needs torch to load lstm_autoencoder.pt / lstm_classifier.pt.
+#
+# Install CPU-only wheels to avoid pulling ~2.5GB of CUDA libraries:
+#   pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-inference.txt
+#
+# The backend Dockerfile installs this file only for the `inference` build arg.
+# ---------------------------------------------------------------------------
+
+torch==2.14.0
+numpy==2.5.3
+pandas==3.0.6
+scikit-learn==1.9.1
+joblib==1.6.0

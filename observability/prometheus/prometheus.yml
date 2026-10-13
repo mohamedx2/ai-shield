@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# Prometheus - INFRASTRUCTURE METRICS ONLY (§22).
+#
+# Prometheus is not the log store. It scrapes:
+#   node-exporter  -> CPU, RAM, disk, network, load, processes
+#   backend        -> ai_* application metrics from Phase 1 onward
+#   alloy          -> the log-shipping agent's own health
+#
+# Loki answers log queries; Grafana federates both datasources.
+# ---------------------------------------------------------------------------
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: ai-shield
+    monitor: ai-shield
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # --- Prometheus itself -------------------------------------------------
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # --- Host metrics (§22) ------------------------------------------------
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels:
+          service: vps
+
+  # --- AI-Shield backend -------------------------------------------------
+  # Phase 1 serves /metrics on the main port. If you later split the metrics
+  # listener onto 9101 (METRICS_PORT), change the target and the port below.
+  - job_name: ai-shield-backend
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["backend:8000"]
+        labels:
+          service: ai-shield
+
+  # --- Log shipping agent -----------------------------------------------
+  - job_name: alloy
+    static_configs:
+      - targets: ["alloy:12345"]
+
+  # --- PostgreSQL --------------------------------------------------------
+  # Left commented deliberately: postgres_exporter needs credentials, and
+  # adding them in Phase 2 means deciding how to pass them without committing
+  # them. Add a `postgres_exporter` service with a `.pgpass` bind mount.
+  # - job_name: postgres
+  #   static_configs:
+  #     - targets: ["postgres-exporter:9187"]

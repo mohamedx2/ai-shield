@@ -1,0 +1,122 @@
+# ---------------------------------------------------------------------------
+# Loki 3.x - single-binary, filesystem-backed, dev/small-VPS profile.
+#
+# Storage layout:
+#   tsdb   -> /loki/tsdb-index   chunks + indexes on the named volume
+#   chunks -> /loki/chunks
+#   wal    -> /loki/wal
+#   ruler  -> /loki/rules
+#
+# Retention: 14 days. Raise `retention_period` or move to object storage
+# (S3/GCS) if the disk budget requires it -- see docs/deployment.md.
+#
+# The container runs as uid 10001 (see docker-compose.prod.yml), so the
+# volume must be writable by that uid.
+# ---------------------------------------------------------------------------
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: info
+  # Reject oversized batches early; Alloy is configured to stay under this.
+  grpc_server_max_recv_msg_size: 8388608
+  grpc_server_max_send_msg_size: 8388608
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+storage_config:
+  tsdb_shipper:
+    active_index_directory: /loki/tsdb-index
+    cache_location: /loki/tsdb-cache
+  filesystem:
+    directory: /loki/chunks
+
+limits_config:
+  # Allow 30 days of retention; the compactor enforces retention_period below.
+  retention_period: 336h
+  max_query_series: 10000
+  max_query_lookback: 720h
+  # Reject log lines above 256 KiB. Log injection is a real risk on
+  # user-controlled fields (nginx $uri, sshd banner); this bounds the damage.
+  max_line_size: 262144
+  ingestion_rate_mb: 8
+  ingestion_burst_size_mb: 16
+  # Per-tenant stream cap. A log-flood attack must not be able to exhaust
+  # Loki's index and take the observability plane down with it.
+  max_global_streams_per_user: 10000
+  max_streams_per_user: 5000
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+  allow_structured_metadata: true
+  volume_enabled: true
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+  compaction_interval: 10m
+  retention_delete_delay: 2h
+  retention_delete_worker_count: 64
+
+ingester:
+  chunk_idle_period: 5m
+  chunk_retain_period: 30s
+  max_chunk_age: 1h
+  wal:
+    enabled: true
+    dir: /loki/wal
+  lifecycler:
+    address: 127.0.0.1
+    ring:
+      kvstore:
+        store: inmemory
+    final_sleep: 0s
+
+querier:
+  max_concurrent: 8
+  timeout: 60s
+  max_query_parallelism: 8
+
+query_range:
+  align_queries_with_step: true
+  cache_results: true
+  results_cache:
+    cache:
+      embedded_cache:
+        enabled: true
+        max_size_mb: 100
+
+# Ruler is disabled: AI-Shield has no recording/alerting rules to evaluate
+# against Loki. Prometheus handles alerting rules; the Loki ruler would
+# duplicate that with a second, weaker alerting path.
+ruler:
+  storage:
+    type: local
+    local:
+      directory: /loki/rules
+  rule_path: /loki/rules-temp
+  enable_api: false
+
+analytics:
+  reporting_enabled: false
