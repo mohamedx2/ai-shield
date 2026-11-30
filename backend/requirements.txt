@@ -19,7 +19,7 @@ python-multipart==0.0.32
 pydantic==2.13.5
 pydantic-settings==2.15.0
 PyYAML==6.0.3
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
 
 # --- Persistence ---
 SQLAlchemy[asyncio]==2.1.1
