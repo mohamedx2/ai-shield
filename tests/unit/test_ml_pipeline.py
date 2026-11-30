@@ -8,15 +8,25 @@ the raw-vs-scaled inference paths.
 
 from __future__ import annotations
 
-import numpy as np
-import pandas as pd
 import pytest
-import torch
 
-from src.features.engineering import FlowScaler, build_windows, contiguous_split
-from src.inference.detector import Detector, severity_for
-from src.models.lstm import LSTMAutoencoder
-from src.preprocessing.clean import LabelTaxonomy, cap_rows, clean, normalise_label
+# The API test image is built without the ML stack (INSTALL_INFERENCE=false for
+# the tests target). Skip the module there instead of aborting collection of the
+# whole suite; it runs wherever numpy/pandas/torch are installed.
+np = pytest.importorskip("numpy")
+pd = pytest.importorskip("pandas")
+torch = pytest.importorskip("torch")
+
+from src.features.engineering import (  # noqa: E402
+
+    FlowScaler,
+    build_windows,
+    contiguous_split,
+    select_features,
+)
+from src.inference.detector import Detector, severity_for  # noqa: E402
+from src.models.lstm import LSTMAutoencoder  # noqa: E402
+from src.preprocessing.clean import LabelTaxonomy, cap_rows, clean, normalise_label  # noqa: E402
 
 LABELS_CFG = {
     "normal": ["BENIGN"],
@@ -100,6 +110,28 @@ def test_contiguous_split_puts_every_class_in_every_split():
     splits = contiguous_split(frame, {"train": 0.7, "val": 0.15, "test": 0.15})
     for name, part in splits.items():
         assert set(part["label"]) == {"normal", "dos"}, name
+
+
+def test_select_features_drops_constant_duplicate_and_near_constant():
+    frame = pd.DataFrame(
+        {
+            "constant": [7.0, 7.0, 7.0, 7.0],
+            "mostly_zero": [0.0, 0.0, 0.0, 1.0],
+            "signal": [1.0, 2.0, 3.0, 4.0],
+            "signal_copy": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
+    kept, dropped = select_features(
+        frame,
+        ["constant", "mostly_zero", "signal", "signal_copy"],
+        max_mode_fraction=0.7,
+    )
+    assert kept == ["signal"]
+    assert dropped == {
+        "constant": "constant",
+        "mostly_zero": "near-constant",
+        "signal_copy": "duplicate",
+    }
 
 
 def test_build_windows_labels_any_attack():

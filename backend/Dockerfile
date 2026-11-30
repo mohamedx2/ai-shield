@@ -33,13 +33,15 @@ WORKDIR /build
 COPY backend/requirements.txt backend/requirements-inference.txt ./
 
 # CPU-only torch index keeps the CUDA/nvidia wheels (~1.7GB) out of the image.
+# torch comes from that index on its own; everything else stays on PyPI. Pointing
+# the whole install at the torch index (--index-url) cannot resolve fastapi & co.
 ARG INSTALL_INFERENCE=false
 RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install -r requirements.txt && \
     if [ "$INSTALL_INFERENCE" = "true" ]; then \
         pip install --index-url https://download.pytorch.org/whl/cpu \
-            -r requirements.txt -r requirements-inference.txt; \
-    else \
-        pip install -r requirements.txt; \
+            "$(grep -E '^torch==' requirements-inference.txt)" && \
+        pip install -r requirements-inference.txt; \
     fi
 
 

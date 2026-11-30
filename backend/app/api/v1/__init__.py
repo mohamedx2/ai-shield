@@ -17,10 +17,11 @@ made-up data.
 
 from fastapi import APIRouter
 
-from app.api.v1 import model, stats
+from app.api.v1 import detections, model, stats
 
 api_router = APIRouter()
 api_router.include_router(stats.router)
 api_router.include_router(model.router)
+api_router.include_router(detections.router)
 
 __all__ = ["api_router"]

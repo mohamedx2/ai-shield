@@ -149,6 +149,48 @@ def contiguous_split(
     return {"train": _concat(train), "val": _concat(val), "test": _concat(test)}
 
 
+def select_features(
+    frame: pd.DataFrame,
+    feature_columns: list[str],
+    *,
+    min_unique: int = 2,
+    min_std: float = 1e-12,
+    max_mode_fraction: float = 0.999,
+) -> tuple[list[str], dict[str, str]]:
+    """Drop features that cannot carry signal, returning ``(kept, dropped)``.
+
+    This runs on the **training split only**, so the decision is part of the
+    model rather than a peek at held-out data.
+
+    CIC-IDS2017 ships features that are constant or all-zero on a given capture
+    (for example the "Bulk" averages) and at least one exact duplicate column
+    ("Fwd Header Length" beside its ".1" copy). A zero-variance input cannot
+    separate normal from attack, so keeping it only dilutes the autoencoder's
+    input and lengthens every sequence without adding information.
+    """
+    numeric = frame[feature_columns]
+    duplicates = set(numeric.T.duplicated().loc[lambda dup: dup].index.tolist())
+    kept: list[str] = []
+    dropped: dict[str, str] = {}
+    for column in feature_columns:
+        series = numeric[column]
+        if column in duplicates:
+            dropped[column] = "duplicate"
+            continue
+        if series.nunique(dropna=True) < min_unique:
+            dropped[column] = "constant"
+            continue
+        if float(series.std(ddof=0)) < min_std:
+            dropped[column] = "zero-variance"
+            continue
+        mode = series.value_counts(normalize=True)
+        if len(mode) > 0 and float(mode.iloc[0]) >= max_mode_fraction:
+            dropped[column] = "near-constant"
+            continue
+        kept.append(column)
+    return kept, dropped
+
+
 @dataclass
 class WindowSet:
     """A batch of fixed-length sequences with their labels."""
@@ -213,4 +255,5 @@ __all__ = [
     "WindowSet",
     "build_windows",
     "contiguous_split",
+    "select_features",
 ]

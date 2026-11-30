@@ -118,7 +118,7 @@ def test_service_loads_and_scores_a_window(tmp_path: Path) -> None:
 
 
 def test_service_raises_when_scoring_without_a_model(tmp_path: Path) -> None:
-    import numpy as np
+    np = pytest.importorskip("numpy")  # absent from the API-only test image
 
     service = DetectorService(tmp_path, sequence_length=SEQ_LEN)
     with pytest.raises(RuntimeError):

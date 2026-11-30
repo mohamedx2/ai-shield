@@ -23,12 +23,87 @@ measured. See [Roadmap](#phase-1-scope) below.
 | Configuration with safety invariants and secret redaction | Done |
 | Docker stack (PostgreSQL + backend), non-root, capability-dropped | Done |
 | Log parsing, feature engineering, LSTM models, training | **Phase 3-6, not present** |
-| Loki/Prometheus/Grafana, alerting, firewall protection | **Phase 2/12/15, not present** |
-| Next.js dashboard | **Phase 11, not present** |
+| Observability plane (Loki, Alloy, Prometheus, node-exporter, Grafana) | Phase 2, **running and verified** |
+| 29 alert rules + 2 provisioned Grafana dashboards | Phase 2, **running and verified** |
+| Detector, protection engine, firewall integration | **Phase 8-15, not present** |
+| Next.js detection console (4 pages) on `127.0.0.1:3001` | Phase 11, **running and verified** |
 
-The `observability/` directory contains configuration files that are committed
-ahead of Phase 2 so the layout is settled. They have **not** been run or
-validated, and the production Compose overlay has only been syntax-checked.
+The `ai_*` metrics are exported and scraped, but the counters are not yet
+incremented: the code paths that produce detections and protection actions land
+in Phases 8-13. The detection dashboard reads "No data" until then, and says so
+in each panel rather than showing an invented baseline.
+
+### Observability verification
+
+`make obs-verify` is a set of assertions, not a demo. It fails if a scrape
+target is down, if a rule group is not evaluating, if backend metrics do not
+reach Prometheus, or if a line written to the lab log does not come back out of
+Loki. That last check is the one that matters — a log pipeline that accepts
+writes and never returns them looks healthy and is worse than none.
+
+The plane was verified end to end on a running stack: 6 scrape targets up, 29
+rule groups evaluating, both Grafana datasources provisioned, both dashboards
+loaded, and 28 synthetic lab events confirmed queryable in Loki after being
+written to disk. The full record, including the ten bugs that only appeared
+once the thing actually ran, is in `docs/architecture.md` §9.
+
+Not yet true, and not claimed: host log collection from `/var/log/auth.log` and
+friends only matches on a real Linux host — those files do not exist in the
+Docker Desktop VM. Loki retains 14 days, not 30. Nothing in the observability
+plane is published to the host; only the backend, Grafana and the console are
+bound, all to `127.0.0.1`.
+
+### Console verification
+
+`make fe-verify` drives the console over HTTP and reads the rendered markup. A
+200 is not treated as success: the console renders a perfectly good page while a
+panel reports that Prometheus is unreachable, and that is the failure mode this
+project keeps hitting. So the check asserts what is on the page — that all three
+host charts drew a real series, that every rule Prometheus has loaded appears,
+and that no client chunk contains the admin token or an internal hostname.
+
+That check found a real bug the browser never showed: `/api/v1/query` and
+`/api/v1/query_range` wrap their payload in a `{resultType, result}` envelope,
+and the client read it as a bare array. Every scalar and every chart silently
+became an empty series while all four pages returned 200.
+
+The console is unauthenticated by design and bound to loopback only. It proxies
+read-only observability data behind the same host boundary as Grafana; there is
+no login, and none is wanted for a single-operator box. Moving
+`FRONTEND_BIND_ADDRESS` off `127.0.0.1` publishes a read-only view of the
+detection pipeline to the network, so do not do it without putting an
+authenticating proxy in front.
+
+Not yet true, and not claimed, for the console: it has no view of the database
+contents beyond the aggregate `/api/v1/stats` counts, and the `ai_*` panels read
+"0" or "—" because the detector that would increment them lands in Phases 8-13.
+
+### Running the trained detector
+
+The LSTM checkpoint `lstm-cicids2017-v1` is served by the API once the backend
+is built with PyTorch and the checkpoint is in its model volume:
+
+```bash
+# .env: INSTALL_INFERENCE=true and DETECTOR_ENABLED=true
+make up-prod                 # builds the backend with CPU-only torch
+make model-install           # copies ml/checkpoints/lstm-cicids2017-v1 into the container
+curl http://127.0.0.1:8000/api/v1/model     # loaded: true, threshold 0.957
+make replay                  # scores real CIC-IDS2017 windows through POST /api/v1/detections
+python scripts/replay_detections.py --file Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv \
+    --like-training --stride 5 --windows 100
+```
+
+`POST /api/v1/detections` (admin token) scores one 30×78 window, stores it in
+`detections` and updates the `ai_*` metrics; `GET /api/v1/detections` lists the
+latest. The console's Statut page shows them under "Détections récentes".
+
+Measured on the running stack: with the training-time cleaning and sampling
+applied (`--like-training`), the predicted class matches the label on 88/100
+port-scan, 98/100 DDoS and 87/100 DoS windows, consistent with the offline
+evaluation. On raw consecutive flows (`make replay`) the classifier mostly
+answers "normal": training windows were built from flows sub-sampled to 40,000
+per capture file, so raw contiguous traffic is out of distribution. This
+train/serve skew is a known limitation, not a deployment fault.
 
 ---
 
@@ -101,12 +176,39 @@ deliberate: PostgreSQL publishes **no** host port, so it is unreachable from the
 host, and the integration tests must exercise the real database rather than a
 SQLite substitute.
 
-Current results:
+Current results, and the exact command that produces each number:
 
-- In-container, real PostgreSQL: **110 passed, 1 skipped**. The skip is the test
-  that asserts the unhealthy path, which cannot run while the database is up.
-- On the host, no database: **108 passed, 3 skipped**. The three skips are the
-  tests that require PostgreSQL.
+| Command | Collected from | Result |
+| --- | --- | --- |
+| `make test` | `tests/unit` + `tests/security` | **47 passed** |
+| `pytest` (default `testpaths`) | the above plus `backend/tests` | **108 passed, 3 skipped** |
+| `make test-integration` | same, in-container, real PostgreSQL | **110 passed, 1 skipped** |
+
+The three host skips are in `backend/tests/test_api_health.py` and all report
+`PostgreSQL is not reachable`. That is accurate rather than incidental:
+PostgreSQL publishes no host port by design, so the host genuinely cannot reach
+it. The single in-container skip is the test that asserts the unhealthy path,
+which cannot pass while the database is up.
+
+### Verifying the observability plane
+
+```bash
+make up-prod        # full stack, adds Loki / Alloy / Prometheus / Grafana
+make obs-verify     # assert the observability plane is actually working
+make dash-check     # assert the dashboards and their PromQL are valid
+make lab            # inject synthetic events into the log pipeline
+make lab s=port-scan
+make obs-logs       # tail the observability services
+```
+
+`obs-verify` and `dash-check` run in containers on the Compose network, for the
+same reason the integration tests do: Loki and Prometheus publish no host port.
+`make lab` also runs in a container, and the reason matters — the host path
+`/var/log/ai-shield-lab` that Alloy tails belongs to the Docker Desktop VM, so
+running the generator on the host writes events nothing ever reads.
+
+Both `obs-verify` and `dash-check` are gates, not demos. They exit non-zero
+when something is wrong, so they are usable in CI as-is.
 
 ### Common tasks
 
@@ -166,11 +268,11 @@ These are enforced in code and configuration, not just documented:
 ```
 backend/           FastAPI service, SQLAlchemy models, Alembic migrations
 ml/                Training and experimentation (Phase 3-6), torch not yet installed
-frontend/          Next.js dashboard (Phase 11), not yet implemented
+frontend/          Next.js detection console (Phase 11), 4 pages, server-rendered
 data/              Datasets and processed data, git-ignored
-observability/     Loki, Alloy, Prometheus, Grafana (Phase 2)
+observability/     Loki, Alloy, Prometheus, node-exporter, Grafana (Phase 2)
 docs/              Architecture and design notes
-scripts/           Operational helpers
+scripts/           Operational helpers, including the verification gates
 tests/             Unit, security, and integration tests
 ```
 

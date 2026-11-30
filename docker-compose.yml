@@ -201,7 +201,11 @@ services:
     command: ["python", "-m", "pytest", "tests", "tests_shared", "-q"]
     env_file:
       - .env
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      # The suite asserts the documented defaults. The test image has no torch,
+      # so a local .env that enables the detector must not leak into it.
+      DETECTOR_ENABLED: "false"
     depends_on:
       postgres:
         condition: service_healthy

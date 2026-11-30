@@ -1,0 +1,26 @@
+# ---------------------------------------------------------------------------
+# Grafana dashboard provider.
+#
+# Points Grafana at the mounted dashboards directory. `allowUiUpdates: false`
+# means a dashboard edited in the UI is not written back to the JSON: the files
+# in this repository stay the only source of truth, and `git diff` shows a
+# real change or nothing at all.
+#
+# The dashboards directory is mounted read-only, so a UI edit could never be
+# persisted anyway. Setting this explicitly makes the intent visible rather
+# than producing a confusing silent failure.
+# ---------------------------------------------------------------------------
+apiVersion: 1
+
+providers:
+  - name: ai-shield
+    orgId: 1
+    folder: AI-Shield
+    folderUid: ai-shield
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

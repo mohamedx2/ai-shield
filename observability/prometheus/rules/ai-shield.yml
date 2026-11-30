@@ -1,0 +1,164 @@
+﻿# ---------------------------------------------------------------------------
+# AI-Shield application alert rules (Â§22).
+#
+# Every expression below uses a metric that Phase 1 actually exports, with the
+# exact names from backend/app/services/metrics.py. Rules that depend on the
+# detector are gated on `ai_build{detector="true"}` so they stay silent while
+# the detector is intentionally not deployed, rather than firing forever on a
+# gauge that is legitimately zero.
+#
+# These are ALERT RULES, not the application alerting path (Â§17). They describe
+# the health of the detection pipeline. "An attack is happening" is a
+# different question, answered by the application from the detections table.
+# ---------------------------------------------------------------------------
+groups:
+  - name: ai-shield.availability
+    interval: 30s
+    rules:
+      - alert: AiShieldBackendDown
+        expr: up{job="ai-shield-backend"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "AI-Shield backend is not scrapeable"
+          description: >-
+            Prometheus has failed to scrape backend:8000/metrics for 2 minutes.
+            Detections may still be running, but they are no longer being
+            recorded in a monitorable way.
+
+      - alert: AiShieldBackendRestarting
+        expr: changes(process_start_time_seconds{job="ai-shield-backend"}[15m]) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI-Shield backend restarted more than twice in 15 minutes"
+          description: >-
+            Restart loop. Check `docker compose logs backend` for a crash on
+            startup, most often a configuration invariant failing closed.
+
+  - name: ai-shield.ingestion
+    interval: 30s
+    rules:
+      - alert: AiShieldIngestionStalled
+        expr: |
+          ai_build{detector="true"}
+          and (increase(ai_events_ingested_total[10m]) == 0)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No log events ingested in 10 minutes"
+          description: >-
+            The detector is deployed but nothing has reached the pipeline. This
+            is the single most important alert in the system: a silent detector
+            looks exactly like a quiet server.
+
+      - alert: AiShieldIngestionErrorRateHigh
+        expr: |
+          ai_build{detector="true"}
+          and (
+            sum(rate(ai_events_failed_total[5m]))
+            / clamp_min(sum(rate(ai_events_ingested_total[5m])), 1e-9)
+          ) > 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 10% of ingested events are failing"
+          description: >-
+            Parse or persist failures are above 10% of accepted events. A
+            partial pipeline produces partial detections, which is worse than
+            an obvious outage because it looks healthy.
+
+      - alert: AiShieldLokiLagHigh
+        expr: ai_loki_lag_seconds > 120
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Loki is more than 2 minutes behind wall clock"
+          description: >-
+            Detection windows are being built from stale events, so a
+            real-time claim would be false. Currently {{ $value | printf "%.0f" }}s.
+
+  - name: ai-shield.detector
+    interval: 30s
+    rules:
+      - alert: AiShieldDetectorStalled
+        expr: |
+          ai_build{detector="true"}
+          and (
+            (ai_detector_last_success_unixtime == 0)
+            or (time() - ai_detector_last_success_unixtime > 300)
+          )
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Detector has not completed a cycle in 5 minutes"
+          description: >-
+            ai_detector_last_success_unixtime is the only signal that
+            distinguishes "no anomalies occurred" from "the detector is not
+            running". A zero value means it has never succeeded.
+
+      - alert: AiShieldDetectorErrorRateHigh
+        expr: |
+          ai_build{detector="true"}
+          and sum(rate(ai_detector_errors_total[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Detection cycles are failing at {{ $value | printf "%.2f" }}/s'
+          description: >-
+            Sustained detection-cycle errors. Check which `stage` label is
+            failing before assuming a model problem: most failures in practice
+            are ingestion or persistence, not inference.
+
+      - alert: AiShieldDetectionLatencyHigh
+        expr: |
+          ai_build{detector="true"}
+          and histogram_quantile(
+            0.95, sum by (le) (rate(ai_detection_latency_seconds_bucket[10m]))
+          ) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 detection window latency above 5s"
+          description: >-
+            A detection window should complete far below the
+            DETECTION_WINDOW_SECONDS it covers. Latency above the window
+            duration means detections queue up and fall behind.
+
+  - name: ai-shield.protection
+    interval: 30s
+    rules:
+      - alert: AiShieldBlockFailureRateHigh
+        expr: |
+          sum(rate(ai_protection_actions_total{result="failed"}[15m])) > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The protection engine is attempting blocks that fail"
+          description: >-
+            Block attempts are being recorded with result="failed". In
+            automatic mode this means the host is under attack and the
+            firewall is NOT being updated. The blocked_ips ledger distinguishes
+            this from a deliberate decision not to block.
+
+      - alert: AiShieldUnexpectedBlocks
+        expr: |
+          ai_build{detector="true"} and ai_blocked_ips_active > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} active IP blocks'
+          description: >-
+            More active blocks than MAX_BLOCKS_PER_HOUR would normally produce
+            in this window. Suggests the rate cap is not being enforced, or
+            that blocks are not expiring.

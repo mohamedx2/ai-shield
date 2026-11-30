@@ -53,7 +53,15 @@ storage_config:
     directory: /loki/chunks
 
 limits_config:
-  # Allow 30 days of retention; the compactor enforces retention_period below.
+  # Loki 3.x moved these two out of the `querier` block and into here. Placing
+  # them under `querier` still parses as far as the query engine is concerned
+  # but is rejected at startup with "field not found in type querier.Config",
+  # so the container crash-loops and logs say nothing useful about why.
+  query_timeout: 60s
+  max_query_parallelism: 8
+  # Note: `max_concurrent_queries` does not exist in 3.7.x and is rejected at
+  # startup. The per-querier `max_concurrent` below is the cap for this version.
+  # Retention enforced by the compactor; 336h = 14 days.
   retention_period: 336h
   max_query_series: 10000
   max_query_lookback: 720h
@@ -95,8 +103,6 @@ ingester:
 
 querier:
   max_concurrent: 8
-  timeout: 60s
-  max_query_parallelism: 8
 
 query_range:
   align_queries_with_step: true

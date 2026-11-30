@@ -89,8 +89,20 @@ def run(config_path: str, task: str) -> dict[str, Any]:
 
     version = str(config["model"]["version"])
     checkpoints = ensure_dir(config["paths"]["checkpoints"]) / version
+    # A version directory is immutable once it holds a model (§32). Retraining one
+    # head into it is allowed, but only on the feature set it was trained with:
+    # mixing a scaler for one column list with weights for another yields a
+    # checkpoint that loads cleanly and cannot score a single real window.
+    existing = checkpoints / "manifest.json"
+    if existing.is_file():
+        old_columns = json.loads(existing.read_text(encoding="utf-8")).get("feature_columns")
+        if old_columns is not None and old_columns != meta["feature_columns"]:
+            raise SystemExit(
+                f"refusing to train into {checkpoints}: it holds a model on "
+                f"{len(old_columns)} features, the processed data has "
+                f"{len(meta['feature_columns'])}. Bump model.version in the config."
+            )
     checkpoints.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(processed_dir / "scaler.joblib", checkpoints / "scaler.joblib")
 
     manifest_updates: dict[str, Any] = {
         "model_version": version,
@@ -196,6 +208,10 @@ def run(config_path: str, task: str) -> dict[str, Any]:
             f"macro_f1={report['classifier']['test']['macro_f1']:.4f}"
         )
 
+    # The scaler travels with the weights, so it is written only once training
+    # has succeeded: an interrupted run must not leave a new scaler beside old
+    # weights (which is how v1 once ended up with a 60-feature scaler).
+    shutil.copyfile(processed_dir / "scaler.joblib", checkpoints / "scaler.joblib")
     _update_manifest(checkpoints / "manifest.json", manifest_updates)
 
     reports_dir = ensure_dir(config["paths"]["reports"])

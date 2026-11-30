@@ -1,10 +1,44 @@
 // ---------------------------------------------------------------------------
 // Grafana Alloy - log and metric shipping for the VPS.
 //
-//   /var/log/*  ->  discovery.relabel  ->  loki.source.file  ->  loki.write
-//   /host/proc  ->  prometheus.scrape ->  prometheus.remote_write
+//   /var/log/*  ->  loki.source.file (file_match glob)
+//               -> loki.write -> Loki
+//   alloy:12345 ->  prometheus.exporter.self -> discovery.relabel
+//               -> prometheus.scrape -> prometheus.remote_write -> Prometheus
 //
-// Two deliberate design choices:
+// REFERENCE SYNTAX -- READ BEFORE EDITING
+//
+// A reference is component-type . label . export, for example:
+//
+//   loki.write.default.receiver
+//   prometheus.exporter.self.agent.targets
+//   discovery.relabel.alloy.output
+//
+// Three mistakes account for every load-time failure hit while building this
+// file, and all of them are silent until Alloy refuses to start:
+//
+// 1. Inventing an export that does not exist. `local.file` exports `content`,
+//    not `targets` and not `output`. `loki.source.file` exports nothing at
+//    all, so nothing may reference it. Only `prometheus.exporter.*`
+//    components export `targets`, and only `discovery.relabel` exports
+//    `output` among the components used here.
+//
+// 2. Getting the label wrong. A component declared `prometheus.relabel "node"`
+//    is referenced as `prometheus.relabel.node.receiver`. Writing
+//    `prometheus.relabel_node.receiver` looks plausible and does not exist.
+//
+// 3. Assuming a builtin. `prometheus.exporter.self` is NOT a builtin with a
+//    magic `default_targets` field; it must be declared with a label like any
+//    other component.
+//
+// The error message names the reference that failed, not the typo, so treat
+// "does not exist or is out of scope" as "check the label and the export
+// name", not as "this component is unavailable in this version".
+//
+// Comments use `//`. HCL2 has no `#` line comment: a single `#` makes the
+// whole file fail to parse with "illegal character U+0023".
+//
+// Two further design choices:
 //
 // 1. The container mounts /var/log READ-ONLY. AI-Shield observes; it never
 //    writes to the log files it analyses.
@@ -21,133 +55,101 @@ logging {
 }
 
 // ===========================================================================
-// HOST METRICS -> Prometheus
+// WRITE -> Loki
 // ===========================================================================
-prometheus.scrape "node" {
-  targets       = prometheus.exporter.self.default_targets
-  forward_to    = [prometheus.relabel_node.receiver]
-  scrape_interval = "15s"
-}
-
-discovery.relabel "node" {
-  targets = prometheus.exporter.self.default_targets
-
-  relabel_rules = [
-    // The host is the unit of interest: one series set, labelled, not an
-    // ever-growing set of per-target series.
-    {
-      target_label = "instance",
-      replacement  = "vps",
-    },
-  ]
-}
-
-// Forward to the local Prometheus via the push API. The detector and Grafana
-// scrape the backend directly for application metrics; this path exists so
-// Alloy's own counters are visible too.
-prometheus.remote_write "prometheus" {
+// Declared first because every log source below forwards to it.
+loki.write "default" {
   endpoint {
-    url = "http://prometheus:9090/api/v1/write"
-
-    // Basic auth is intentionally NOT configured here. In the production
-    // topology Prometheus listens only on the internal network; if you
-    // publish it, put a reverse proxy with auth in front of it and set
-    // `basic_auth { username = ..., password_file = ... }` instead.
+    url = "http://loki:3100/loki/api/v1/push"
   }
-}
-
-prometheus.relabel "node" {
-  forward_to = []
 }
 
 // ===========================================================================
 // SYSTEM LOGS -> Loki
 // ===========================================================================
 
-// A shared tail target for the standard VPS log files. Missing files are
-// tolerated: not every host runs nginx, and a missing file must not take the
-// whole agent down.
+// A shared tail target for the standard VPS log files.
+//
+// The file list is a `{a,b,c}` glob rather than a `local.file` target list.
+// `local.file` reads ONE file and exports `content`; it has no `targets`
+// argument and no `output` export, so the original local.file +
+// discovery.relabel pair could not work at all. `file_match` is the built-in
+// for discovering several files and is what the component documents as
+// recommended.
+//
+// The glob is an allowlist, which is what makes a missing file harmless: not
+// every host runs nginx or has a kern.log, and an unmatched pattern yields no
+// target rather than an error.
 loki.source.file "system_logs" {
-  targets    = local.file._system_logs.targets
-  forward_to = [loki.write.default.receiver]
-  tail_from  = "end"
-  # A rotation replaces the inode; re-read within 5s of the file changing.
-  refresh_interval = "5s"
-}
-
-discovery.relabel "system_logs" {
-  targets = local.file._system_logs.targets
-
-  rule {
-    source_labels = ["__path__"]
-    regex         = "/var/log/(auth\\.log|syslog|daemon\\.log|kern\\.log|secure|messages|boot\\.log)"
-    action        = "keep"
-  }
-}
-
-local.file "system_logs" {
-  targets       = [
-    {"__path__" = "/var/log/auth.log"},
-    {"__path__" = "/var/log/syslog"},
-    {"__path__" = "/var/log/secure"},
-    {"__path__" = "/var/log/daemon.log"},
-    {"__path__" = "/var/log/kern.log"},
-    {"__path__" = "/var/log/messages"},
-    {"__path__" = "/var/log/boot.log"},
+  targets = [
+    {"__path__" = "/var/log/{auth.log,syslog,daemon.log,kern.log,secure,messages,boot.log}"},
   ]
-  is_globs = false
+  forward_to    = [loki.write.default.receiver]
+  tail_from_end = true
+
+  file_match {
+    enabled    = true
+    sync_period = "10s"
+  }
+
+  file_watch {
+    min_poll_frequency = "250ms"
+    max_poll_frequency = "5s"
+  }
 }
 
 // --- Nginx ---------------------------------------------------------------
 loki.source.file "nginx" {
-  targets    = local.file._nginx.targets
-  forward_to = [loki.write.default.receiver]
-  tail_from  = "end"
-  refresh_interval = "5s"
-}
-
-discovery.relabel "nginx" {
-  targets = local.file._nginx.targets
-
-  rule {
-    source_labels = ["__path__"]
-    regex         = "/var/log/nginx/(access|error)\\.log"
-    action        = "keep"
-  }
-}
-
-local.file "nginx" {
   targets = [
-    {"__path__" = "/var/log/nginx/access.log"},
-    {"__path__" = "/var/log/nginx/error.log"},
+    {"__path__" = "/var/log/nginx/{access,error}.log"},
   ]
-  is_globs = false
+  forward_to    = [loki.write.default.receiver]
+  tail_from_end = true
+
+  file_match {
+    enabled    = true
+    sync_period = "10s"
+  }
+
+  file_watch {
+    min_poll_frequency = "250ms"
+    max_poll_frequency = "5s"
+  }
 }
 
 // --- Synthetic lab events (§26) -----------------------------------------
 // scripts/generate_lab_events.py writes here. Reading the lab stream is what
 // lets the full pipeline be demonstrated end to end without generating real
 // attack traffic.
+//
+// `stream = "lab"` is a static label on the target. Labels that do not begin
+// with `__` are attached to every entry, so this is what keeps synthetic
+// events separable from real host logs -- without it, lab traffic silently
+// contaminates any statistic computed over the log stream.
 loki.source.file "lab" {
-  targets    = local.file._lab.targets
+  targets = [
+    {"__path__" = "/var/log/ai-shield-lab/events.log", "stream" = "lab"},
+  ]
   forward_to = [loki.write.default.receiver]
-  tail_from  = "end"
-  refresh_interval = "2s"
-}
 
-local.file "lab" {
-  targets       = [{"__path__" = "/var/log/ai-shield-lab/events.log"}]
-  is_globs      = false
-  file_matches  = {"__lab__" = "lab"}
-}
+  // `false`, unlike the host log sources. `tail_from_end` means "if there is no
+  // stored read position, start at the end of the file". For the lab stream
+  // that silently discards everything written before Alloy first noticed the
+  // file, which is precisely the data a lab run exists to produce. The lab file
+  // is also small and controlled, so reading it from the start costs nothing.
+  tail_from_end = false
 
-discovery.relabel "lab" {
-  targets = local.file._lab.targets
+  file_match {
+    enabled     = true
+    sync_period = "10s"
+  }
 
-  rule {
-    source_labels = ["__lab__"]
-    regex         = "lab"
-    action        = "keep"
+  // Polled faster than the system logs: the lab stream is written by a script
+  // in bursts, and a detector window is measured in seconds, so a 5s poll
+  // floor would add latency that looks like detector lag.
+  file_watch {
+    min_poll_frequency = "250ms"
+    max_poll_frequency = "2s"
   }
 }
 
@@ -155,8 +157,13 @@ discovery.relabel "lab" {
 // DOCKER LOGS
 // ===========================================================================
 // Requires the Docker socket. This is a privilege escalation surface, so it
-// is OFF by default: comment in the block below only on a host where the
+// is OFF by default: uncomment the block below only on a host where the
 // socket is protected, and prefer `docker logs` shipping from a log driver.
+//
+// Note the same ordering rule applies: each block must precede the one that
+// consumes its output, so uncomment all three in the order shown.
+//
+// local.file "docker_containers" {}
 //
 // discovery.docker "containers" {
 //   host       = "unix:///var/run/docker.sock"
@@ -164,7 +171,7 @@ discovery.relabel "lab" {
 // }
 //
 // discovery.relabel "docker_logs" {
-//   targets = discovery.docker.containers.targets
+//   targets = discovery.docker.containers.output
 //   rule {
 //     source_labels = ["__meta_docker_container_name"]
 //     regex         = "/(.*)"
@@ -179,10 +186,65 @@ discovery.relabel "lab" {
 // }
 
 // ===========================================================================
-// WRITE -> Loki
+// AGENT SELF-METRICS -> Prometheus
 // ===========================================================================
-loki.write "default" {
-  endpoint {
-    url = "http://loki:3100/loki/api/v1/push"
+// Be precise about what this is: Alloy scrapes its OWN /metrics endpoint and
+// pushes the result to Prometheus. It is NOT the host metrics path.
+//
+// Host metrics come from node-exporter, which Prometheus scrapes directly
+// (see observability/prometheus/prometheus.yml, job "node"). The /host/proc
+// and /host/sys mounts in docker-compose.prod.yml exist for that container,
+// not for this pipeline.
+//
+// What this path does buy is Alloy's internal counters, which are the only
+// signal available for "is the log shipper actually reading files?". Those
+// are what rules/observability.yml watches.
+
+// 1. The agent's own metrics. This is a declared component, not a builtin.
+prometheus.exporter.self "agent" {}
+
+// 2. Relabel its targets.
+//
+// `rule` blocks, not `relabel_rules`. The latter is Prometheus relabel
+// syntax and Alloy rejects it with "unrecognized attribute name".
+discovery.relabel "alloy" {
+  targets = prometheus.exporter.self.agent.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = "alloy"
   }
+}
+
+// 3. Where the samples go.
+//
+// The detector and Grafana scrape the backend directly for application
+// metrics; this path exists so Alloy's own counters are visible too.
+prometheus.remote_write "prometheus" {
+  endpoint {
+    url = "http://prometheus:9090/api/v1/write"
+
+    // Basic auth is intentionally NOT configured here. In the production
+    // topology Prometheus listens only on the internal network; if you
+    // publish it, put a reverse proxy with auth in front of it and set
+    // `basic_auth { username = ..., password_file = ... }` instead.
+  }
+}
+
+// 4. Scrape, and ship.
+//
+// `forward_to` MUST be the remote_write receiver. An empty `forward_to = []`
+// is a silent no-op: the component validates, Alloy starts, /metrics serves
+// samples, and every scraped series is discarded at the last hop. The symptom
+// is a healthy-looking agent that contributes nothing to Prometheus, which is
+// indistinguishable from an agent that is not running.
+//
+// There is deliberately no `prometheus.relabel` hop here. It would need no
+// extra declaration now that the reference syntax above is correct, but it had
+// no work to do: the only rewrite needed is the `instance` label, which
+// `discovery.relabel` already applies.
+prometheus.scrape "self" {
+  targets         = discovery.relabel.alloy.output
+  forward_to      = [prometheus.remote_write.prometheus.receiver]
+  scrape_interval = "15s"
 }

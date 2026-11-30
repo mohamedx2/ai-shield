@@ -42,12 +42,19 @@ services:
       - SYS_TIME
     security_opt:
       - no-new-privileges:true
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3100/ready || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
+    # NO healthcheck, deliberately.
+    #
+    # grafana/loki is distroless: the image contains /usr/bin/loki and nothing
+    # else. There is no shell, no wget and no curl, so a HEALTHCHECK has no
+    # command to run. The version committed here used `wget -qO- .../ready`,
+    # which can only ever exit 127, so the container sat permanently
+    # "unhealthy" while serving perfectly well. A healthcheck that always fails
+    # is worse than none: it trains the operator to ignore the field.
+    #
+    # Readiness is verified instead by `make obs-verify`, which queries /ready
+    # from a throwaway client container on the same network. `depends_on` uses
+    # service_started, which is the correct granularity given there is no
+    # health signal to gate on.
     deploy:
       resources:
         limits:
@@ -77,6 +84,15 @@ services:
       - "12345"
     networks:
       - ai-shield
+    # The image ships /var/lib/alloy owned by 473:473, and the named volume
+    # inherits that ownership. The image declares no user, so the container
+    # would run as root -- but `cap_drop: [ALL]` strips CAP_DAC_OVERRIDE, and
+    # root without CAP_DAC_OVERRIDE still cannot write into a 750 directory
+    # owned by someone else. Alloy then fails with
+    # "mkdir /var/lib/alloy/data: permission denied".
+    # Running as 473:473 matches the volume owner: unprivileged AND able to
+    # write, which is the point.
+    user: "473:473"
     cap_drop:
       - ALL
     cap_add:
@@ -104,6 +120,14 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
       - --web.enable-lifecycle
+      # Required by the Alloy remote_write block. Without it every push
+      # returns 404 "remote write receiver needs to be enabled", and the
+      # failure is non-recoverable: Alloy logs a growing stream of
+      # failedSampleCount errors and no agent metric ever reaches Prometheus.
+      # Safe here because Prometheus is not published to the host; enabling
+      # this on an exposed Prometheus would be an unauthenticated write
+      # endpoint.
+      - --web.enable-remote-write-receiver
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./observability/prometheus/rules:/etc/prometheus/rules:ro
@@ -139,7 +163,13 @@ services:
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
-      - /:/rootfs:ro,rslave
+      # Plain `ro`, deliberately NOT `rslave`. rslave is only needed to observe
+      # filesystems mounted after the container starts, which node_exporter's
+      # filesystem collector does not require, and it makes the whole `up` fail
+      # with "path / is mounted on / but it is not a shared or slave mount" on
+      # Docker Desktop. Dropping it keeps host filesystem metrics correct on a
+      # Linux VPS and makes the stack startable on Windows.
+      - /:/rootfs:ro
     expose:
       - "9100"
     networks:
@@ -197,38 +227,85 @@ services:
       start_period: 30s
 
   # ---------------------------------------------------------------------
-  # Frontend - §20 (Next.js dashboard)
+  # obs-probe - Phase 2 verification harness (`make obs-verify`).
   #
-  # DISABLED UNTIL PHASE 11. The Next.js application does not exist yet, and
-  # a compose file that references a missing Dockerfile fails the whole
-  # `up`. Uncomment this block once frontend/Dockerfile and the app/ route
-  # tree are in place.
+  # Behind a profile so `up` never starts it. It exists because two of the
+  # components cannot be health-checked from inside themselves: the Loki image
+  # is distroless (no shell, no HTTP client), and the only meaningful check for
+  # a log pipeline is an external one -- write a line to a watched file, then
+  # query it back out of Loki.
   # ---------------------------------------------------------------------
-  # frontend:
-  #   build:
-  #     context: ./frontend
-  #     dockerfile: Dockerfile
-  #   image: ai-shield/frontend:${APP_VERSION:-0.1.0}
-  #   container_name: ai-shield-frontend
-  #   restart: unless-stopped
-  #   environment:
-  #     NODE_ENV: production
-  #     NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
-  #     # Server-side proxy target: the browser never holds the admin token,
-  #     # privileged data is fetched through this app's route handlers.
-  #     API_INTERNAL_URL: http://backend:8000
-  #     API_ADMIN_TOKEN: ${API_ADMIN_TOKEN:?API_ADMIN_TOKEN must be set in .env}
-  #   ports:
-  #     - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-3001}:3000"
-  #   networks:
-  #     - ai-shield
-  #   depends_on:
-  #     backend:
-  #       condition: service_healthy
-  #   cap_drop:
-  #     - ALL
-  #   security_opt:
-  #     - no-new-privileges:true
+  obs-probe:
+    image: curlimages/curl:8.12.1
+    container_name: ai-shield-obs-probe
+    entrypoint: ["/bin/sh", "/probe.sh"]
+    # Runs as root. This is a throwaway verification container, not part of the
+    # running system, and it must be able to append to the lab log so the
+    # end-to-end assertion has something to assert on. The lab directory is
+    # root-owned on a default host, and the curl image's default user cannot
+    # write to it. Running as root here buys nothing an attacker could use:
+    # the container exits in seconds, holds no secrets, and has no capability
+    # beyond the mounts below.
+    user: "0:0"
+    environment:
+      GRAFANA_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set in .env}
+    volumes:
+      - ./scripts/obs_verify.sh:/probe.sh:ro
+      # Read-write, and the SAME host path Alloy mounts read-only. If these
+      # diverged the probe would write a line Alloy never sees, and the
+      # end-to-end check would fail for a reason that has nothing to do with
+      # the pipeline.
+      - /var/log:/var/log
+    networks:
+      - ai-shield
+    profiles:
+      - verify
+    restart: "no"
+
+  # ---------------------------------------------------------------------
+  # Frontend - §20 (Next.js detection console, Phase 11)
+  #
+  # The console reads Prometheus, Loki and the backend API from inside this
+  # network. That is the whole reason it exists as a server-rendered app rather
+  # than a static page talking to localhost: those three services publish no
+  # host port, and the correct fix to that is not to open one.
+  # ---------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: ai-shield/frontend:${APP_VERSION:-0.1.0}
+    container_name: ai-shield-frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      # Server-side only. These are read by the Node process during render and
+      # are NOT NEXT_PUBLIC_*, so none of them is inlined into the client
+      # bundle and none of them reaches the browser.
+      PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+      API_INTERNAL_URL: http://backend:8000
+      # Injected so /api/v1/stats can be read. If it is unset the console still
+      # renders every panel; only the database card reports the failure.
+      API_ADMIN_TOKEN: ${API_ADMIN_TOKEN:-}
+    ports:
+      - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-3001}:3000"
+    networks:
+      - ai-shield
+    depends_on:
+      backend:
+        condition: service_healthy
+    # read_only is safe here: `output: standalone` writes nothing at runtime, and
+    # Next.js needs no cache directory when every page is force-dynamic.
+    read_only: true
+    tmpfs:
+      # Next.js writes its incremental build cache under .next/cache. Kept in
+      # memory and tiny, because nothing there survives a restart anyway.
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
   # ---------------------------------------------------------------------
   # Backend - production overrides

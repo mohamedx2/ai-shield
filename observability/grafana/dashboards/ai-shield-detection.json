@@ -1,0 +1,524 @@
+{
+  "__comment": "AI-Shield detection overview. Phase 1 registers the ai_* series but nothing increments them until the detection and protection paths land in Phases 8-13 (see backend/app/services/metrics.py). Panels therefore read 'No data' on a Phase 2 deployment, and each one says so in its description instead of showing a fabricated baseline. When the detector is deployed these panels populate with no further changes.",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "panels": [],
+      "title": "Detector liveness",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Seconds since the last successful detection cycle. Reads 0 (or No data) until the detector exists: ai_detector_last_success_unixtime is 0 if no cycle has ever completed. Once deployed, a figure that only grows is the single clearest sign the detector has stalled.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "text", "value": null },
+              { "color": "yellow", "value": 60 },
+              { "color": "red", "value": 300 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 1 },
+      "id": 1,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "time() - max(ai_detector_last_success_unixtime{job=\"ai-shield-backend\"})",
+          "refId": "A"
+        }
+      ],
+      "title": "Detector cycle age",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Deployed model versions and their anomaly threshold, from ai_active_model. 'No data' is the honest reading until a model is deployed; it is not an error.",
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "gridPos": { "h": 6, "w": 8, "x": 8, "y": 1 },
+      "id": 2,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "ai_active_model_info",
+          "legendFormat": "{{ model }} {{ model_version }} (threshold {{ threshold }})",
+          "refId": "A"
+        }
+      ],
+      "title": "Active model",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Detection-cycle failures by stage, from ai_detector_errors_total. Any non-zero value here means windows were evaluated incompletely, which is worse than a missed detection because it is silent.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 1 },
+      "id": 3,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum(increase(ai_detector_errors_total[15m])) or vector(0)",
+          "refId": "A"
+        }
+      ],
+      "title": "Detector errors (15m)",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 7 },
+      "id": 101,
+      "panels": [],
+      "title": "Detection volume",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Windows evaluated per second, split by outcome (normal / anomaly / error), from ai_detection_total. Split by outcome deliberately: a flat 'anomaly' line next to a rising 'normal' line is a working detector, an all-zero chart is a stalled one.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "id": 4,
+      "options": {
+        "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum by (outcome) (rate(ai_detection_total[5m]))",
+          "legendFormat": "{{ outcome }}",
+          "refId": "A"
+        }
+      ],
+      "title": "Detection windows per second",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Anomalies per second by deployed model version, from ai_anomaly_total. Split by model_version so a regression that only affects the newest model is visible immediately.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "id": 5,
+      "options": {
+        "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum by (model_version) (rate(ai_anomaly_total[5m]))",
+          "legendFormat": "{{ model_version }}",
+          "refId": "A"
+        }
+      ],
+      "title": "Anomalies per second by model version",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Attack-class predictions per second by type, from ai_attack_classification_total. The label is the classifier's own output, so an unexpected attack_type appearing here is the classifier reporting something new, not dashboard drift.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "normal" }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "id": 6,
+      "options": {
+        "legend": { "calcs": ["sum"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum by (attack_type) (rate(ai_attack_classification_total[5m]))",
+          "legendFormat": "{{ attack_type }}",
+          "refId": "A"
+        }
+      ],
+      "title": "Attack classifications per second",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Detection latency percentiles across all stages, from the ai_detection_latency_seconds histogram. Latency is the number that decides whether a detection is actionable: a correct verdict delivered after the attack finished is a report, not a defence.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "id": 7,
+      "options": {
+        "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "histogram_quantile(0.50, sum by (le, stage) (rate(ai_detection_latency_seconds_bucket[5m])))",
+          "legendFormat": "p50 {{ stage }}",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(ai_detection_latency_seconds_bucket[5m])))",
+          "legendFormat": "p95 {{ stage }}",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "histogram_quantile(0.99, sum by (le, stage) (rate(ai_detection_latency_seconds_bucket[5m])))",
+          "legendFormat": "p99 {{ stage }}",
+          "refId": "C"
+        }
+      ],
+      "title": "Detection latency percentiles",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 24 },
+      "id": 102,
+      "panels": [],
+      "title": "Risk and response",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Distribution of computed risk scores over the last 15 minutes, from the ai_risk_score histogram. Read as counts per 0.1 bucket: a cluster at the top is a detector firing hard, a flat tail across the middle is a threshold that is too loose.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 25 },
+      "id": 8,
+      "options": {
+        "legend": { "calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": false },
+        "tooltip": { "mode": "single", "sort": "none" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum by (le) (increase(ai_risk_score_bucket[15m]))",
+          "format": "heatmap",
+          "legendFormat": "{{ le }}",
+          "refId": "A"
+        }
+      ],
+      "title": "Risk score distribution (15m)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Detections bucketed by severity band, from ai_risk_level_total. Severity is what the alerting rules route on, so a shift in this split changes who gets paged.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "normal" }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 25 },
+      "id": 9,
+      "options": {
+        "legend": { "calcs": ["sum"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum by (severity) (rate(ai_risk_level_total[5m]))",
+          "legendFormat": "{{ severity }}",
+          "refId": "A"
+        }
+      ],
+      "title": "Detections per second by severity",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Defensive actions attempted, split by action and result, from ai_protection_actions_total. A rising 'denied' or 'failed' result is the protection engine refusing to act, which the safety rules are designed to do when a block target looks unsafe.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 33 },
+      "id": 10,
+      "options": {
+        "legend": { "calcs": ["sum"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum by (action, result) (rate(ai_protection_actions_total[5m]))",
+          "legendFormat": "{{ action }} / {{ result }}",
+          "refId": "A"
+        }
+      ],
+      "title": "Protection actions",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Currently active IP blocks, from ai_blocked_ips_active (a gauge, not a counter: blocks expire, so the total ever applied would be misleading).",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 33 },
+      "id": 11,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "max(ai_blocked_ips_active{job=\"ai-shield-backend\"})",
+          "legendFormat": "active blocks",
+          "refId": "A"
+        }
+      ],
+      "title": "Active IP blocks",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+      "description": "Log lines accepted from the log source, failed to parse, and skipped as duplicates, from ai_events_ingested_total / ai_events_failed_total / ai_events_deduplicated_total. The three belong together: ingestion volume only means something next to how much of it was rejected.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 33 },
+      "id": 12,
+      "options": {
+        "legend": { "calcs": ["sum"], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum(rate(ai_events_ingested_total[5m]))",
+          "legendFormat": "ingested",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum(rate(ai_events_failed_total[5m]))",
+          "legendFormat": "failed to parse",
+          "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "ai-shield-prometheus" },
+          "expr": "sum(rate(ai_events_deduplicated_total[5m]))",
+          "legendFormat": "deduplicated",
+          "refId": "C"
+        }
+      ],
+      "title": "Event ingestion",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["ai-shield", "phase-2", "detection"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "AI-Shield — Detection & Response",
+  "uid": "ai-shield-detection",
+  "version": 1,
+  "weekStart": ""
+}
