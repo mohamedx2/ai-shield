@@ -7,7 +7,7 @@
 # ---------------------------------------------------------------------------
 
 # --- deps ------------------------------------------------------------------
-FROM node:22.19.0-alpine3.21 AS deps
+FROM node:25.2.1-alpine3.21 AS deps
 
 WORKDIR /app
 
@@ -21,7 +21,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
 # --- builder ----------------------------------------------------------------
-FROM node:22.19.0-alpine3.21 AS builder
+FROM node:25.2.1-alpine3.21 AS builder
 
 WORKDIR /app
 
@@ -38,7 +38,7 @@ ENV NODE_ENV=production
 RUN npm run build
 
 # --- runner -----------------------------------------------------------------
-FROM node:22.19.0-alpine3.21 AS runner
+FROM node:25.2.1-alpine3.21 AS runner
 
 WORKDIR /app
 
