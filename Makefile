@@ -14,6 +14,16 @@ PY           ?= python3
 VENV         ?= .venv
 BIN          := $(VENV)/bin
 
+# Lab scenario for `make lab`. Must name a key in
+# scripts/generate_lab_events.py::SCENARIOS -- `python
+# scripts/generate_lab_events.py --list` prints the valid set.
+s ?= ssh-bruteforce
+
+# Stdlib-only Python used to run repo scripts inside the compose network.
+# The observability ports are deliberately not published to the host, so a
+# check that has to talk to Prometheus or Loki runs here rather than locally.
+NET_PY := python:3.12-alpine
+
 .PHONY: help
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -53,6 +63,23 @@ up: up-dev ## Alias for up-dev
 up-prod: ## Start the production stack (adds observability + frontend)
 	$(COMPOSE_PROD) up -d --build
 	$(MAKE) ps
+
+.PHONY: obs-logs
+obs-logs: ## Tail the observability plane only
+	$(COMPOSE_PROD) logs -f --tail=100 loki alloy prometheus grafana
+
+.PHONY: obs-verify
+obs-verify: ## Assert the observability plane is actually working
+	$(COMPOSE_PROD) --profile verify run --rm --no-deps obs-probe
+
+.PHONY: dash-check
+dash-check: ## Validate the Grafana dashboards and every PromQL query they use
+	docker run --rm --network ai-shield -v $(PWD):/repo:ro -w /repo \
+		$(NET_PY) python scripts/check_dashboards.py
+
+.PHONY: obs-down
+obs-down: ## Stop only the observability plane, keep the rest up
+	$(COMPOSE_PROD) stop loki alloy prometheus grafana node-exporter
 
 .PHONY: down
 down: ## Stop the stack, keep volumes
@@ -101,6 +128,42 @@ revision: ## Autogenerate a migration: make revision m="add x"
 db-shell: ## Open psql inside the postgres container
 	$(COMPOSE_DEV) exec postgres psql -U ai_shield -d ai_shield
 
+# --- Frontend (Phase 11) ---------------------------------------------------
+FE := frontend
+
+.PHONY: fe-install
+fe-install: ## Install frontend dependencies exactly as the lockfile pins them
+	cd $(FE) && npm ci
+
+.PHONY: fe-check
+fe-check: ## Lint, typecheck and build the frontend without Docker
+	cd $(FE) && npm run lint
+	cd $(FE) && npm run typecheck
+	cd $(FE) && npm run build
+
+.PHONY: fe-up
+fe-up: ## Build and start the console on 127.0.0.1:3001
+	$(COMPOSE_PROD) up -d --build frontend
+	@echo "console: http://127.0.0.1:$${FRONTEND_PORT:-3001}"
+
+.PHONY: fe-logs
+fe-logs: ## Tail the console
+	$(COMPOSE_PROD) logs -f --tail=100 frontend
+
+# Deliberately hits every route and greps for the failure text the UI renders.
+# A 200 is not enough: the page renders 200 while reporting a dead upstream,
+# which is the failure this project keeps hitting, and a status code cannot see
+# it.
+.PHONY: fe-verify
+fe-verify: ## Assert all four routes render real data and leak no server env
+	docker run --rm --network ai-shield \
+		-v $(PWD)/scripts/check_console.py:/check_console.py:ro \
+		$(NET_PY) python /check_console.py
+
+.PHONY: fe-down
+fe-down: ## Stop the console
+	$(COMPOSE_PROD) stop frontend
+
 # --- Quality --------------------------------------------------------------
 .PHONY: test
 test: ## Run unit + security tests (no database needed)
@@ -145,9 +208,27 @@ train-clf: ## Train the LSTM attack classifier (Experiment 2)
 evaluate: ## Evaluate a trained checkpoint and write metrics + plots
 	$(PY) scripts/evaluate.py --config ml/configs/default.yaml
 
+.PHONY: model-install
+model-install: ## Copy the trained checkpoint into the backend's model volume, then restart it
+	docker cp ml/checkpoints/$(or $(v),lstm-cicids2017-v1) ai-shield-backend:/app/ml/checkpoints/
+	docker restart ai-shield-backend
+
+.PHONY: replay
+replay: ## Score real CIC-IDS2017 windows through the API: make replay f=Wednesday-workingHours.pcap_ISCX.csv n=150
+	$(PY) scripts/replay_detections.py --file $(or $(f),Wednesday-workingHours.pcap_ISCX.csv) \
+		--windows $(or $(n),150) --mix
+
 .PHONY: lab
-lab: ## Inject synthetic lab events: make lab s=ssh-bruteforce
-	$(PY) scripts/generate_lab_events.py --scenario $(s)
+lab: ## Inject synthetic lab events into the log pipeline: make lab s=port-scan
+	@# Runs in a container on the compose network, not on the host. The host
+	@# path /var/log/ai-shield-lab is the one Alloy tails; on a developer
+	@# machine that path belongs to the Docker VM, so a host-side run would
+	@# write events that nothing ever reads. Writing into a throwaway
+	@# container also fails loudly instead of silently landing in the wrong
+	@# filesystem, which is what made the first version of this a no-op.
+	docker run --rm --network ai-shield \
+		-v $(PWD):/repo:ro -v /var/log:/var/log -w /repo \
+		$(NET_PY) python scripts/generate_lab_events.py --scenario $(s)
 
 .PHONY: clean
 clean: ## Remove Python caches and build artifacts

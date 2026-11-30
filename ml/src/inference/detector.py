@@ -107,6 +107,17 @@ class Detector:
             classifier, _ = load_classifier(directory / "classifier.pt")
 
         scaler = FlowScaler.load(directory / "scaler.joblib")
+        # Every artifact must agree on the input width. A mismatch loads without
+        # error and then fails on every real window, so refuse it here, loudly.
+        widths = {
+            "scaler": len(scaler.feature_names),
+            "autoencoder": autoencoder.n_features,
+            "manifest": int(manifest.get("n_features", len(scaler.feature_names))),
+        }
+        if classifier is not None:
+            widths["classifier"] = classifier.n_features
+        if len(set(widths.values())) != 1:
+            raise ValueError(f"checkpoint artifacts disagree on feature count: {widths}")
         return cls(
             autoencoder=autoencoder,
             classifier=classifier,

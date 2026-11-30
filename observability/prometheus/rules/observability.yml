@@ -1,0 +1,142 @@
+﻿# ---------------------------------------------------------------------------
+# Observability plane self-monitoring.
+#
+# The same argument that motivates ai_detector_last_success_unixtime applies
+# here: an observability stack that has stopped working is indistinguishable
+# from a server with no problems. These rules watch the watchdogs.
+# ---------------------------------------------------------------------------
+groups:
+  - name: observability.pipeline
+    interval: 30s
+    rules:
+      - alert: LokiDown
+        expr: up{job=~".*loki.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Loki is not reachable"
+          description: >-
+            The log store is down. Log-based detection cannot run, and the
+            evidence needed to investigate an incident is not being kept.
+
+      - alert: LokiRejectingSamples
+        expr: rate(loki_distributor_lines_received_total[5m]) > 0
+          and rate(loki_discarded_samples_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Loki is discarding log lines"
+          description: >-
+            Samples are being rejected, most often by reject_old_samples
+            (clock skew) or by the per-tenant stream cap. Discarded log lines
+            are permanently lost.
+
+      - alert: LokiDiskPressure
+        expr: |
+          (loki_boltdb_shipper_compression_ratio < 0.5) and (rate(loki_boltdb_shipper_compression_ratio[1h]) < 0)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Loki TSDB index compression ratio collapsed"
+          description: >-
+            Index compression dropping over an hour indicates a cardinality
+            problem, usually a log source that embeds an unbounded value such
+            as a request id or a session id in a label.
+
+      - alert: LokiIngestionRateNearLimit
+        expr: |
+          sum(rate(loki_distributor_bytes_received_total[5m])) > 6 * 1024 * 1024
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Loki ingestion approaching the 8 MB/s configured limit"
+          description: >-
+            Close to limits_config.ingestion_rate_mb. Once the limit is hit,
+            lines are dropped silently from the operator's point of view.
+
+      - alert: AlloyDown
+        expr: up{job="alloy"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Log shipping agent is down"
+          description: >-
+            Alloy is the only thing that moves host logs into Loki. Without it
+            the host is unprotected and the data needed for detection is gone
+            for good, not merely delayed.
+
+      - alert: AlloyLogShippingDropped
+        expr: sum(rate(loki_source_file_read_total{status="error"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alloy is failing to read a tailed log file"
+          description: >-
+            A log file in the watch list is unreadable. Often a permission
+            problem on a log file, or a file that was removed without rotation.
+
+      - alert: PrometheusDown
+        expr: up{job="prometheus"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus is not reachable"
+          description: >-
+            Metric storage and evaluation are down. Every alert in every group
+            is silently not being evaluated.
+
+      - alert: PrometheusRuleEvaluationFailures
+        expr: increase(prometheus_rule_evaluation_failures_total[15m]) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus rule evaluation is failing"
+          description: >-
+            One or more rule groups fail to evaluate, typically a PromQL error
+            or a rule file that failed to load. A rule that cannot evaluate
+            never fires.
+
+      - alert: GrafanaDown
+        expr: up{job="grafana"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Grafana is not reachable"
+          description: >-
+            The dashboard is the operator-facing surface. Data is still being
+            collected, but nobody can see it.
+
+  - name: observability.capacity
+    interval: 1m
+    rules:
+      - alert: PrometheusTsdbCorruption
+        expr: increase(prometheus_tsdb_reloads_failures_total[30m]) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus TSDB failed to reload"
+          description: >-
+            TSDB reload failures usually mean the on-disk state is damaged or
+            the volume is full. Recent data may be lost on restart.
+
+      - alert: PrometheusTargetMissing
+        expr: count(up == 0) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} scrape targets are down'
+          description: >-
+            Multiple targets down at once usually means a network or DNS
+            problem in the Compose network rather than several simultaneous
+            component failures.

@@ -1,0 +1,61 @@
+# ---------------------------------------------------------------------------
+# Grafana datasource provisioning (§21).
+#
+# Datasources are provisioned, not clicked. A Grafana instance with manually
+# added datasources is unreproducible: it works on the machine where somebody
+# set it up and nowhere else, which is the opposite of what a compose stack is
+# for. `docker compose up` yields a working dashboard with no manual step.
+#
+# Both datasources point at Compose service names on the internal network. No
+# published port, no hostnames that only resolve on one machine.
+# ---------------------------------------------------------------------------
+apiVersion: 1
+
+# Datasources are deleted on shutdown and rebuilt on start. Without this,
+# editing this file has no effect once Grafana has written to its database:
+# the stale definition wins and the change is silently ignored.
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+  - name: Loki
+    orgId: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: ai-shield-prometheus
+    access: proxy
+    orgId: 1
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 15s
+      # Matches global.scrape_interval in prometheus.yml. Grafana adds an
+      # automatic $__rate_interval, and if this is unset it defaults to the
+      # Prometheus global interval, which silently widens every rate() range.
+      manageAlerts: false
+      prometheusType: Prometheus
+      prometheusVersion: 3.15.0
+      incrementalQuerying: true
+      exemplarTraceIdDestinations: []
+
+  - name: Loki
+    type: loki
+    uid: ai-shield-loki
+    access: proxy
+    orgId: 1
+    url: http://loki:3100
+    isDefault: false
+    editable: false
+    jsonData:
+      maxLines: 1000
+      # The dashboard uses this derived field to turn a line back into a
+      # clickable Grafana trace view, so a log line is navigable instead of
+      # being a wall of text.
+      derivedFields:
+        - name: TraceID
+          matcherRegex: "trace_id=(\\w+)"
+          url: "$${__value.raw}"
+          datasourceUid: ai-shield-prometheus

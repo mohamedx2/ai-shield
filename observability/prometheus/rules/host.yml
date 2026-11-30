@@ -1,0 +1,116 @@
+﻿# ---------------------------------------------------------------------------
+# Host / node-exporter alert rules (Â§22).
+#
+# Thresholds are deliberately conservative. A page that fires on a busy VPS
+# nightly is a page that gets muted, so every rule here has a `for:` window
+# long enough that a transient spike does not alert, and severity is assigned
+# so that only `critical` is wired to a pager.
+# ---------------------------------------------------------------------------
+groups:
+  - name: host.resources
+    interval: 30s
+    rules:
+      - alert: HostHighCpu
+        expr: |
+          100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sustained high CPU on {{ $labels.instance }}"
+          description: >-
+            CPU busy above 85% for 15 minutes (now
+            {{ $value | printf "%.1f" }}%). Expect degraded detection latency.
+
+      - alert: HostMemoryPressure
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes{instance=~".*"}
+            / node_memory_MemTotal_bytes{instance=~".*"})) > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memory above 90% on {{ $labels.instance }}"
+          description: >-
+            Less than 10% of RAM is available. The detector loads a model per
+            worker, so this is the metric that precedes an OOM kill.
+
+      - alert: HostMemoryCritical
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes{instance=~".*"}
+            / node_memory_MemTotal_bytes{instance=~".*"})) > 0.97
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Memory exhausted on {{ $labels.instance }}"
+          description: >-
+            Under 3% of RAM available for 5 minutes. The backend is at risk of
+            an OOM kill and detections will stop.
+
+      - alert: HostDiskSpaceLow
+        expr: |
+          (node_filesystem_avail_bytes{instance=~".*",fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{instance=~".*",fstype!~"tmpfs|overlay|squashfs"}) < 0.15
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Less than 15% disk free on {{ $labels.instance }} {{ $labels.mountpoint }}"
+          description: >-
+            Loki chunks and the Prometheus TSDB are the growth drivers. At
+            15% free the retention compactor can no longer keep up.
+
+      - alert: HostDiskSpaceCritical
+        expr: |
+          (node_filesystem_avail_bytes{instance=~".*",fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{instance=~".*",fstype!~"tmpfs|overlay|squashfs"}) < 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk critically full on {{ $labels.instance }} {{ $labels.mountpoint }}"
+          description: >-
+            Under 5% free. Prometheus and Loki will start failing writes, which
+            silently removes all observability exactly when it is needed.
+
+      - alert: HostDiskWillFillIn24h
+        expr: |
+          predict_linear(
+            node_filesystem_avail_bytes{instance=~".*",fstype!~"tmpfs|overlay|squashfs"}[6h], 24 * 3600
+          ) < 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} fills within 24h"
+          description: >-
+            Linear extrapolation over the last 6 hours predicts exhaustion
+            within a day. This is the rule that catches a runaway log source
+            before the disk actually fills.
+
+      - alert: HostLoadHigh
+        expr: |
+          node_load15{instance=~".*"} / count by (instance) (node_cpu_seconds_total{mode="idle"}) > 1.5
+        for: 20m
+        labels:
+          severity: warning
+        annotations:
+          summary: "15-minute load above 1.5 per core on {{ $labels.instance }}"
+          description: >-
+            Sustained run queue. Usually log ingestion or a scan competing with
+            the detector for disk I/O.
+
+      - alert: HostClockNotSynced
+        expr: |
+          (node_timex_offset_seconds{instance=~".*"} < -0.05)
+          or (node_timex_offset_seconds{instance=~".*"} > 0.05)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Clock offset above 50ms on {{ $labels.instance }}"
+          description: >-
+            Loki rejects samples older than reject_old_samples_max_age and
+            orders events by timestamp. A drifting clock corrupts both, and it
+            makes an incident timeline unusable as evidence.

@@ -47,6 +47,20 @@ scrape_configs:
     static_configs:
       - targets: ["alloy:12345"]
 
+  # --- Loki ---------------------------------------------------------------
+  # Scraped so the observability rules in rules/observability.yml have the
+  # `loki_*` series they need. Without this job, every Loki rule below is dead
+  # PromQL that can never fire: an absent series, not a quiet Loki.
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+
+  # --- Grafana ------------------------------------------------------------
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
+    metrics_path: /metrics
+
   # --- PostgreSQL --------------------------------------------------------
   # Left commented deliberately: postgres_exporter needs credentials, and
   # adding them in Phase 2 means deciding how to pass them without committing

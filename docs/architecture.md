@@ -231,7 +231,7 @@ dependencies in production.
 
 ---
 
-## 7. Observability (Phase 2, not yet running)
+## 7. Observability (Phase 2, running and verified)
 
 Prometheus metrics are defined and exported with an `ai_` prefix covering
 detections, anomalies, attack classifications, latency, risk distribution,
@@ -242,9 +242,42 @@ A counter cannot distinguish "no anomalies occurred" from "the detector has
 not run in an hour", and that difference is exactly what an operator needs
 during an incident.
 
-The `observability/` configuration files are committed ahead of Phase 2 to
-settle the layout. **They have not been run or validated.** The production
-Compose overlay has been syntax-checked only; it has not been started.
+The plane is started by the `docker-compose.prod.yml` overlay and asserted by
+`make obs-verify`, which is a set of assertions rather than a demo: it fails
+if a scrape target is down, if a rule group is not evaluating, if the backend's
+metrics do not reach Prometheus, or if a line written to the lab log does not
+come back out of Loki. The last check is the one that matters — a log pipeline
+that accepts writes and never returns them is worse than no pipeline, because
+it looks healthy.
+
+### What the components actually do
+
+| Component | Role | Notable constraint found while running it |
+| --- | --- | --- |
+| Prometheus 3.15 | Scrapes backend, node-exporter, Alloy, itself, Loki, Grafana | Needs `--web.enable-remote-write-receiver` for Alloy's push; 29 alert rules in `rules/` |
+| Alloy 1.20 | Tails host and lab logs, pushes to Loki; scrapes and remote-writes its own and the host's metrics | HCL2 has no `#` comment; `prometheus.exporter.self` must be declared, not referenced as a builtin |
+| Loki 3.7.8 | Single-binary log storage, 14-day retention | Distroless image: no shell, so it cannot be health-checked from inside itself |
+| Grafana | Datasources and dashboards provisioned from disk | Starts with zero datasources and no error if provisioning is absent |
+| node-exporter | Host metrics | `rslave` propagation fails on Docker Desktop |
+
+### Deliberate limits
+
+- **Retention is 14 days, not 30.** The comment that claimed 30 days next to
+  `retention_period: 336h` was wrong; 336h is two weeks. Loki is not the
+  forensic store — the database is.
+- **Nothing is published to the host.** PostgreSQL, Loki, Prometheus and
+  node-exporter have no host port mapping. Only the backend (`8000`) and
+  Grafana (`3000`) are bound, and both to `127.0.0.1`. Checks that need to talk
+  to Prometheus or Loki therefore run inside the Compose network, which is why
+  `make obs-verify` and `make dash-check` use a container.
+- **Host log collection is only meaningful on Linux.** `/var/log/auth.log` and
+  friends do not exist in the Docker Desktop VM, so those Alloy sources match
+  nothing on a developer machine. That is expected, not a fault; the lab log
+  source is the one that is verifiable anywhere.
+- **The `ai_*` counters are registered but not yet incremented.** The detection
+  and protection paths land in Phases 8-13. The detection dashboard therefore
+  reads "No data" on a Phase 2 deployment, and each panel says so in its
+  description instead of carrying an invented baseline.
 
 ---
 
@@ -255,7 +288,8 @@ Compose overlay has been syntax-checked only; it has not been started.
 | `ruff check` | Pass |
 | `ruff format --check` | Pass |
 | `mypy` | Pass, 31 source files |
-| Unit + security tests (host, no DB) | 108 passed, 3 skipped |
+| `make test` (`tests/unit` + `tests/security`) | 47 passed |
+| `pytest` default paths (adds `backend/tests`) | 108 passed, 3 skipped |
 | Full suite (container, real PostgreSQL) | 110 passed, 1 skipped |
 | `docker compose config` (dev / test profile / prod overlay) | All valid |
 | `alembic check` | No drift |
@@ -279,3 +313,140 @@ Recorded because they justify the test infrastructure:
    `security_opt` key, and would not parse at all.
 5. A redundant secondary index on `security_events.raw_message_hash` duplicated
    the unique index on the same column.
+
+---
+
+## 9. Phase 2 verification record
+
+Everything below was observed on a running stack, not inferred from the
+configuration. `make obs-verify` is the script that produces most of it.
+
+| Check | Result |
+| --- | --- |
+| `make obs-verify` | All checks passed |
+| Component reachability (Loki, Prometheus, Grafana, backend) | All answered |
+| Prometheus scrape targets | 6 up, 0 down |
+| Alert rules loaded and evaluating | 29 groups, 29 healthy, 0 in error |
+| `rule_files` present in the live Prometheus config | Confirmed via `/api/v1/status/config` |
+| Grafana datasources provisioned | Prometheus `ai-shield-prometheus`, Loki `ai-shield-loki` |
+| Backend metrics reaching Prometheus | `ai_build_info` stored, `up{job="ai-shield-backend"} = 1` |
+| node-exporter metrics reaching Prometheus | `node_memory_MemTotal_bytes` stored |
+| Log pipeline, end to end | A line written to the lab log came back out of `{stream="lab"}` |
+| `make lab s=ssh-bruteforce` | 28 events written; confirmed queryable in Loki |
+| Loki ingestion discards | 0 for any reason except the deliberate `greater_than_max_sample_age` guard |
+| `make dash-check` | 2 dashboards valid, 24 PromQL expressions parse |
+| Dashboards provisioned by Grafana | Both present in the `AI-Shield` folder |
+| `promtool check rules` | 29 rules, 0 errors |
+| `alloy fmt` | Clean |
+
+### Bugs found by running the observability plane
+
+None of these were visible from reading the files; every one of them produced
+a silently empty dashboard rather than an error.
+
+1. `prometheus.relabel` with `forward_to = []` discarded **every** host metric.
+   The agent looked healthy and node-exporter simply never arrived.
+2. The `rules/` directory the Compose file and `prometheus.yml` both referenced
+   did not exist, so all 29 alert rules were silently absent.
+3. Grafana had no provisioning at all. It starts with zero datasources and
+   exits 0, so dashboards would have rendered empty panels forever.
+4. Alloy's config used `#` comments. HCL2 uses `//`, and the file failed to
+   parse at the first one.
+5. `local.file` was used to ship logs. It exports `content` and has no
+   `targets` argument; logs need `loki.source.file`.
+6. `prometheus.exporter.self` was referenced as if it were a builtin. It is not
+   — it must be declared with a label, then referenced as `.label.targets`.
+7. `tail_from_end = true` on the lab log made Alloy start at end-of-file and
+   skip every event written before it noticed the file.
+8. Loki 3.x rejects `querier.timeout` and `querier.max_query_parallelism`;
+   they moved to `limits_config`. The whole config failed to load.
+9. Alloy could not write its own data volume: the volume is owned by uid 473
+   and `cap_drop: ALL` removes `CAP_DAC_OVERRIDE`, so not even root could
+   create `/var/lib/alloy/data`.
+10. A committed Loki healthcheck could only ever fail: the image is distroless
+    and has no shell, `wget`, or `curl` to run one with.
+
+### How the verification is run
+
+```bash
+make up-prod      # start the full stack
+make obs-verify   # assert the plane works
+make dash-check   # assert the dashboards and their PromQL are valid
+make lab          # inject synthetic events into the log pipeline
+```
+
+`obs-verify` and `dash-check` run in containers on the Compose network because
+the observability ports are intentionally not published to the host.
+
+---
+
+## 10. Detection console (Phase 11, running and verified)
+
+A server-rendered Next.js application, four routes, bound to `127.0.0.1:3001`.
+It exists because Prometheus, Loki and the backend publish no host port, and the
+answer to that is not to open one.
+
+### Why it is server-rendered
+
+The console holds no client-side data layer. Prometheus and Loki are reachable
+only from inside the Compose network, and `API_ADMIN_TOKEN` never leaves the
+Node process. Every privileged read happens during render on the server, and the
+browser receives HTML.
+
+This is asserted, not assumed. `make fe-verify` downloads all eight client
+chunks and greps them for the token value, `prometheus:9090`, `loki:3100`,
+`backend:8000`, and the server environment variable names. All eight are clean.
+
+### Routes
+
+| Route | Reads | Shows |
+| --- | --- | --- |
+| `/` | Prometheus, backend | Component health, scrape targets, rule state, detector and host status |
+| `/metriques` | Prometheus | The 19-metric contract in `metrics.py` compared against the TSDB, plus three node-exporter charts |
+| `/logs` | Loki | A LogQL explorer over a fixed set of selectors and windows |
+| `/alertes` | Prometheus | All loaded rules with state, evaluation errors, and group inventory |
+
+### The bug the browser could not show
+
+`/api/v1/query` and `/api/v1/query_range` do not return a bare array. They return
+`{resultType, result: [...]}`, and `/api/v1/rules` returns `{groups: [...]}`. The
+first two were typed as bare arrays, so `data[0]` was `undefined` on every call.
+
+The failure was invisible: `scalar()` catches its own errors and returns null,
+the pages have no unhandled rejection, and all four routes returned HTTP 200 with
+tidy, deliberate-looking dashes. Only the rendered markup showed it — a check for
+`<path d="M` inside each chart found that one chart drew and five did not.
+
+Two related findings came out of the same investigation:
+
+- A range query with `step=60` over one hour was rejected by Prometheus 3.15
+  with "exceeded maximum resolution of 11,000 points". The value is reaching a
+  duration parser whose unit is not documented, and the complaint only makes
+  sense if 60 was read as milliseconds. Sending bounds as RFC3339 and the step as
+  `60s` is accepted unambiguously, so that is what the client does now.
+- `UpstreamError` reported only the status code and the path. The real reason was
+  in the response body the whole time, and discarding it is what turned a
+  two-minute diagnosis into a long one. The body is now kept.
+
+### Security posture
+
+The console has no authentication. It is bound to loopback and proxies
+read-only observability data behind the same host boundary as Grafana, which is
+the correct trade for a single-operator box and an incorrect one for anything
+else. `FRONTEND_BIND_ADDRESS` is the switch that would change that, and the
+Compose comment says what has to be in front of it if it is ever moved.
+
+The container runs read-only, drops every capability, and runs as uid 1000.
+
+### How the verification is run
+
+```bash
+make fe-check    # lint, typecheck and build the frontend
+make fe-up       # build and start the console
+make fe-verify   # assert all four routes render real data and leak nothing
+```
+
+`fe-verify` fails the build if a page returns 200 while rendering an upstream
+error, if a host chart is empty, if a loaded alert rule is missing from the
+page, or if a client chunk contains server-side configuration.
+

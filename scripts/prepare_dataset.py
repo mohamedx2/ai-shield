@@ -26,7 +26,7 @@ import numpy as np  # noqa: E402
 
 from src.config import ensure_dir, load_config, resolve  # noqa: E402
 from src.datasets import cicids2017  # noqa: E402
-from src.features.engineering import FlowScaler, contiguous_split  # noqa: E402
+from src.features.engineering import FlowScaler, contiguous_split, select_features  # noqa: E402
 from src.preprocessing.clean import LabelTaxonomy, clean  # noqa: E402
 
 
@@ -72,6 +72,13 @@ def prepare(config_path: str) -> dict[str, Any]:
     for name, part in splits.items():
         print(f"  split {name}: {len(part):,} rows")
 
+    feature_columns, dropped_features = select_features(splits["train"], feature_columns)
+    print(
+        f"  kept {len(feature_columns)} features "
+        f"(dropped {len(dropped_features)}: "
+        f"constant/duplicate/zero-variance/near-constant)"
+    )
+
     scaler = FlowScaler.fit(
         splits["train"][feature_columns],
         kind=features_cfg["scaler"],
@@ -99,6 +106,7 @@ def prepare(config_path: str) -> dict[str, Any]:
         "dataset": dataset_cfg["name"],
         "seed": seed,
         "feature_columns": feature_columns,
+        "dropped_features": dropped_features,
         "class_names": list(class_names),
         "sequence_length": int(features_cfg["sequence_length"]),
         "stride": int(features_cfg["stride"]),
