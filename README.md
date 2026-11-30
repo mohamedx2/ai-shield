@@ -1,13 +1,25 @@
 # AI-SHIELD
 
+[![CI](https://github.com/mohamedx2/ai-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/mohamedx2/ai-shield/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-6f529e.svg)](LICENSE)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-LSTM-ee4c2c?logo=pytorch&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
+![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ed?logo=docker&logoColor=white)
+
 Real-time anomaly and cyberattack detection for Linux servers, built as a
 production-quality academic system around a deep-learning pipeline.
 
-**Status: Phase 1 of 15 complete.** The repository, database schema, container
-stack, and API foundation are built and verified. The detection models, log
-parser, alerting, and protection engine are intentionally *not* present yet, and
-this document does not claim any detection performance, because none has been
-measured. See [Roadmap](#phase-1-scope) below.
+Two LSTM networks trained on CIC-IDS2017: an autoencoder that learns normal
+traffic and flags what deviates, and a classifier that names the attack. They
+are served by a FastAPI service, recorded in PostgreSQL, monitored with
+Prometheus, Loki and Grafana, and shown in a Next.js console.
+
+**Status:** the data pipeline, models, detection API, observability plane and
+console are built and verified (phases 1-6, 8, 11 of 15). The log parser,
+protection engine and alert delivery are not built yet. Every figure in this
+document was measured; see [Running the trained detector](#running-the-trained-detector).
 
 ---
 
@@ -15,23 +27,22 @@ measured. See [Roadmap](#phase-1-scope) below.
 
 | Area | State |
 | --- | --- |
-| Repository layout, tooling, CI-ready lint/type config | Done |
+| Repository layout, tooling, CI (lint, tests, build) | Done |
 | PostgreSQL schema (6 tables, 40 indexes, 13 check constraints) | Done, migrated |
 | Alembic migration chain with a verified reversible initial revision | Done |
 | FastAPI application: lifespan, structured logging, error handling, request IDs | Done |
-| `GET /health`, `GET /metrics`, `GET /api/v1/stats` | Done, tested against real DB |
+| `GET /health`, `GET /metrics`, `GET /api/v1/stats`, `GET /api/v1/model` | Done, tested against real DB |
 | Configuration with safety invariants and secret redaction | Done |
-| Docker stack (PostgreSQL + backend), non-root, capability-dropped | Done |
-| Log parsing, feature engineering, LSTM models, training | **Phase 3-6, not present** |
+| Docker stack, non-root, capability-dropped | Done |
+| CIC-IDS2017 preprocessing, LSTM autoencoder + classifier, training, evaluation | Phases 3-6, **done and evaluated** |
+| `POST/GET /api/v1/detections`: live scoring, persisted, `ai_*` metrics | Phase 8, **running and verified** |
 | Observability plane (Loki, Alloy, Prometheus, node-exporter, Grafana) | Phase 2, **running and verified** |
 | 29 alert rules + 2 provisioned Grafana dashboards | Phase 2, **running and verified** |
-| Detector, protection engine, firewall integration | **Phase 8-15, not present** |
 | Next.js detection console (4 pages) on `127.0.0.1:3001` | Phase 11, **running and verified** |
+| Log parser, protection engine, firewall integration, alert delivery | **Phases 9-15, not present** |
 
-The `ai_*` metrics are exported and scraped, but the counters are not yet
-incremented: the code paths that produce detections and protection actions land
-in Phases 8-13. The detection dashboard reads "No data" until then, and says so
-in each panel rather than showing an invented baseline.
+The `ai_*` detection metrics are incremented by `POST /api/v1/detections`.
+Protection and alert-delivery counters stay at zero until those subsystems land.
 
 ### Observability verification
 
@@ -282,3 +293,13 @@ tests/             Unit, security, and integration tests
 
 - [docs/architecture.md](docs/architecture.md) — component design, data model,
   request lifecycle, and the rationale behind the choices that are not obvious.
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and
+the checks a change must pass, and the [Code of Conduct](CODE_OF_CONDUCT.md).
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) © 2026 AI-SHIELD contributors.

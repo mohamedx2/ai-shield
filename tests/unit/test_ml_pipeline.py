@@ -18,7 +18,6 @@ pd = pytest.importorskip("pandas")
 torch = pytest.importorskip("torch")
 
 from src.features.engineering import (  # noqa: E402
-
     FlowScaler,
     build_windows,
     contiguous_split,

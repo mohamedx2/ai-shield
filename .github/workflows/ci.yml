@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  lint:
+    name: Lint (ruff, mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install dependencies
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+      - name: Ruff check
+        run: ruff check backend ml scripts tests
+      - name: Ruff format
+        run: ruff format --check backend ml scripts tests
+      - name: Mypy
+        run: mypy
+
+  backend-tests:
+    name: Backend tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.11-alpine
+        env:
+          POSTGRES_DB: ai_shield
+          POSTGRES_USER: ai_shield
+          POSTGRES_PASSWORD: ci-only-postgres-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ai_shield -d ai_shield"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # CI-only throwaway values; the real ones live in an untracked .env.
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ai_shield
+      POSTGRES_USER: ai_shield
+      POSTGRES_PASSWORD: ci-only-postgres-password
+      API_ADMIN_TOKEN: ci-only-admin-token
+      TEST_POSTGRES_HOST: localhost
+      TEST_POSTGRES_PASSWORD: ci-only-postgres-password
+      DETECTOR_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install dependencies
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+      - name: Apply migrations
+        working-directory: backend
+        run: alembic upgrade head && alembic check
+      - name: Run tests
+        run: pytest -q
+
+  ml-tests:
+    name: ML pipeline tests (CPU torch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install dependencies (CPU-only torch)
+        run: |
+          pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+          pip install --index-url https://download.pytorch.org/whl/cpu \
+            "$(grep -E '^torch==' backend/requirements-inference.txt)"
+          pip install -r backend/requirements-inference.txt
+      - name: Run ML tests
+        run: pytest -q tests/unit/test_ml_pipeline.py
+
+  frontend:
+    name: Frontend (lint, types, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+
+  compose:
+    name: Docker Compose config
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate dev, test and prod stacks
+        run: |
+          cp .env.example .env
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.yml --profile test config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet

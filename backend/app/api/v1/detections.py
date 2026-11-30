@@ -142,8 +142,9 @@ async def create_detection(
     await session.refresh(row)
 
     version = result.model_version
-    metrics.record_detection(outcome="anomaly" if result.is_anomaly else "normal",
-                             latency_seconds=latency)
+    metrics.record_detection(
+        outcome="anomaly" if result.is_anomaly else "normal", latency_seconds=latency
+    )
     metrics.inference_total.labels(model="autoencoder", result="ok").inc()
     if detector.has_classifier:
         metrics.inference_total.labels(model="classifier", result="ok").inc()
